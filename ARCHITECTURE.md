@@ -1761,7 +1761,7 @@ workstream.
    `vocab.txt` (`piece id` per line, 8193 lines) maps `▁` to the leading-space convention of the
    CoreML JSON vocab. A failed warm-up inference is fatal (`LoadFailed`), like voz.
 7. **Toolchain.** `devbox.json` provides Rust (rustup into a project-local `.devbox/`, version
-   pinned to 1.98.1 by `rust-toolchain.toml`) and the native libraries (ALSA, OpenSSL, Wayland,
+   pinned to 1.100.1 by `rust-toolchain.toml`) and the native libraries (ALSA, OpenSSL, Wayland,
    xkbcommon, Vulkan, fontconfig, python3); Linux commands run as `devbox run -- cargo …`. CI has
    an `ubuntu-24.04` job running `cargo fmt --check`, `clippy -D warnings` and tests over
    `LINUX_CRATES`: `vuho-domain`, `vuho-postprocess`, `vuho-model-paths`, `vuho-settings`,

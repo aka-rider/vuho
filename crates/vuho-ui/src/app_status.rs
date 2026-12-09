@@ -517,7 +517,7 @@ mod tests {
         ];
         let titles: Vec<String> = all.iter().map(CompositeStatus::menu_title).collect();
         for title in &titles {
-            assert!(!title.is_empty());
+            assert_ne!(title, "");
         }
         let mut unique = titles.clone();
         unique.sort_unstable();

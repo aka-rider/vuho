@@ -225,7 +225,7 @@ mod tests {
     fn permission_labels_are_distinct_and_nonempty() {
         let labels: Vec<&str> = Permission::ALL.iter().map(|p| p.label()).collect();
         for label in &labels {
-            assert!(!label.is_empty());
+            assert_ne!(*label, "");
         }
         let mut unique = labels.clone();
         unique.sort_unstable();
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn permission_descriptions_are_nonempty() {
         for permission in Permission::ALL {
-            assert!(!permission.description().is_empty());
+            assert_ne!(permission.description(), "");
         }
     }
 

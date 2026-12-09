@@ -583,13 +583,7 @@ fn run_provisioning_loop(
 pub(crate) fn selected_model_id(settings: &SettingsStore) -> String {
     let stt = &vuho_model_paths::manifest().stt;
     match settings.get().speech_model {
-        Some(id)
-            if stt
-                .model(&id)
-                .is_some_and(|m| vuho_stt_engine::runs_on_this_os(m)) =>
-        {
-            id
-        }
+        Some(id) if stt.model(&id).is_some_and(vuho_stt_engine::runs_on_this_os) => id,
         Some(unknown) => {
             log::warn!(
                 "settings: speech_model {unknown} names no model this build can run — falling \
