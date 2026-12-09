@@ -1,0 +1,3 @@
+PLACEHOLDER: replace this file with the ASCII-armored public key (see README.md,
+"One-time setup"). release-vuho.yml imports it to verify what it signed and
+fails while this text is still here.
