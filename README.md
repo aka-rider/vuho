@@ -28,7 +28,7 @@ On first launch, download models, grant **permissions**:
 
 ## Building on Linux
 
-The toolchain comes from [devbox](https://www.jetify.com/devbox): it provides Rust 1.98.1 and the
+The toolchain comes from [devbox](https://www.jetify.com/devbox): it provides Rust 1.100.1 and the
 native libraries (ALSA, OpenSSL, Wayland, xkbcommon, Vulkan, fontconfig). Run every command through it:
 
 ```bash

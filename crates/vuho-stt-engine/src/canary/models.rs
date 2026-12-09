@@ -498,6 +498,6 @@ mod tests {
 
     #[test]
     fn stamping_no_tokens_yields_no_tokens() {
-        assert!(stamp_positions(&[], 0, ENCODER_FRAMES).is_empty());
+        assert_eq!(stamp_positions(&[], 0, ENCODER_FRAMES), Vec::new());
     }
 }

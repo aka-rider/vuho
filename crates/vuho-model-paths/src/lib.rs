@@ -838,9 +838,9 @@ mod tests {
     #[test]
     fn embedded_manifest_parses_and_has_expected_shape() {
         let m = manifest();
-        assert!(!m.bundle_id.is_empty());
+        assert_ne!(m.bundle_id, "");
         assert!(!m.stt.models.is_empty());
-        assert!(!m.silero.components.is_empty());
+        assert_ne!(m.silero.components, Vec::<String>::new());
         for (id, model) in &m.stt.models {
             assert!(!model.display_name.is_empty(), "{id} has no display_name");
             assert!(!model.repo.is_empty(), "{id} has no repo");
@@ -1119,10 +1119,12 @@ mod tests {
     /// Points `$HOME` at `home` and, on Linux, clears `$XDG_DATA_HOME` so the
     /// resolver's user-data candidate is the one under `home`.
     fn isolate_user_dir(home: &Path) -> Vec<EnvGuard> {
-        let mut guards = vec![EnvGuard::set("HOME", &home.display().to_string())];
-        #[cfg(target_os = "linux")]
-        guards.push(EnvGuard::unset("XDG_DATA_HOME"));
-        guards
+        let home = EnvGuard::set("HOME", &home.display().to_string());
+        if cfg!(target_os = "linux") {
+            vec![home, EnvGuard::unset("XDG_DATA_HOME")]
+        } else {
+            vec![home]
+        }
     }
 
     /// [`user_models_dir`] for a process whose `$HOME` is `home` and which

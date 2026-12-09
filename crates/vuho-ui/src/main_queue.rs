@@ -10,9 +10,9 @@
 //! menu-tracking loop) must be issued through [`defer`], never inline. Both
 //! classes re-enter gpui while an `App` borrow may still be on the stack —
 //! the first via `AsyncApp::update_window`'s non-panicking
-//! `try_borrow_mut` (silently dropped, `gpui-0.2.2/src/app/async_context.rs:83-88`),
+//! `try_borrow_mut` (silently dropped, `gpui-pre-0.3.16/src/app/async_context.rs:87-97`),
 //! the second via `AsyncApp::update`/`update_entity`'s panicking
-//! `borrow_mut()` (`async_context.rs:56, 142-146`). [`defer`] lets the
+//! `borrow_mut()` (`async_context.rs:59-67, 176-180`). [`defer`] lets the
 //! current call stack — and with it any live `App` borrow — unwind first, so
 //! the `AppKit` call and whatever it re-enters run against a guaranteed-clean
 //! borrow stack.

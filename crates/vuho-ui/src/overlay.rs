@@ -749,6 +749,7 @@ fn render_recording_led(recording: bool) -> AnyElement {
         offset: point(px(0.0), px(0.0)),
         blur_radius: LED_GLOW_BLUR,
         spread_radius: LED_GLOW_SPREAD,
+        inset: false,
     }])
     .with_animation(
         "recording-led",

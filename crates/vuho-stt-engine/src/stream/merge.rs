@@ -485,7 +485,7 @@ mod tests {
         let result = merge(&committed, fresh, bounds(25), piece);
 
         assert_eq!(result.keep_committed, committed.len());
-        assert!(result.append.is_empty());
+        assert_eq!(result.append, Vec::new());
     }
 
     #[test]
@@ -570,7 +570,7 @@ mod tests {
         let committed = vec![tok(1, 10)];
         let result = merge(&committed, vec![], bounds(25), word_piece);
         assert_eq!(result.keep_committed, committed.len());
-        assert!(result.append.is_empty());
+        assert_eq!(result.append, Vec::new());
     }
 
     #[test]
@@ -587,7 +587,7 @@ mod tests {
         let fresh = vec![tok(2, 50), tok(3, 60)];
         let result = merge(&committed, fresh, bounds(25), word_piece);
         assert_eq!(result.keep_committed, committed.len());
-        assert!(result.append.is_empty());
+        assert_eq!(result.append, Vec::new());
     }
 
     #[test]

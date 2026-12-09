@@ -28,8 +28,8 @@
 //! shared between both builds).
 
 use gpui::{
-    div, prelude::*, px, App, Bounds, Context, Div, Entity, Hsla, IntoElement, Pixels, Point,
-    Render, Size, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    div, prelude::*, px, App, AsyncApp, Bounds, Context, Div, Entity, Hsla, IntoElement, Pixels,
+    Point, Render, Size, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 
 use crate::overlay::OverlayModel;
@@ -38,9 +38,6 @@ use crate::window_config;
 
 #[cfg(not(feature = "demo"))]
 use std::time::Duration;
-
-#[cfg(not(feature = "demo"))]
-use gpui::AsyncApp;
 
 #[cfg(not(feature = "demo"))]
 use crate::app_status::{CompositeStatus, StatusModel};
@@ -197,14 +194,18 @@ fn panel_window_options(bounds: Bounds<Pixels>) -> WindowOptions {
 /// Create the panel window (hidden initially, `Tab::Overlay`), anchored
 /// bottom-center — production build: wires the shared `StatusModel`/
 /// `SettingsTab` entities the caller (`main.rs`) already built.
+///
+/// `async` because GPUI opens windows on the next foreground tick
+/// (`App::open_window` returns a `Task`): the caller continues with the
+/// handle once this resolves.
 #[cfg(not(feature = "demo"))]
-pub(crate) fn create_panel(
+pub(crate) async fn create_panel(
     status: Entity<StatusModel>,
     settings: Entity<SettingsTab>,
-    cx: &mut App,
+    cx: &mut AsyncApp,
 ) -> WindowHandle<PanelRoot> {
-    let bounds = panel_bounds(cx, Tab::Overlay);
-    cx.open_window(panel_window_options(bounds), move |window, cx| {
+    let options = cx.update(|cx| panel_window_options(panel_bounds(cx, Tab::Overlay)));
+    cx.open_window(options, move |window, cx| {
         window.set_window_title("Vuho");
         window_config::apply_window_config(window);
         let overlay = cx.new(|cx| OverlayModel::new(window, cx));
@@ -226,16 +227,18 @@ pub(crate) fn create_panel(
             }
         })
     })
+    .await
     .expect("failed to create panel window")
 }
 
 /// Create the panel window — demo build: just the overlay entity, no
 /// `StatusModel`/`SettingsTab` (the demo has no menu bar, no settings, no
-/// permissions to show).
+/// permissions to show). `async` for the same reason as the production
+/// build's `create_panel`.
 #[cfg(feature = "demo")]
-pub(crate) fn create_panel(cx: &mut App) -> WindowHandle<PanelRoot> {
-    let bounds = panel_bounds(cx, Tab::Overlay);
-    cx.open_window(panel_window_options(bounds), |window, cx| {
+pub(crate) async fn create_panel(cx: &mut AsyncApp) -> WindowHandle<PanelRoot> {
+    let options = cx.update(|cx| panel_window_options(panel_bounds(cx, Tab::Overlay)));
+    cx.open_window(options, |window, cx| {
         window.set_window_title("Vuho");
         window_config::apply_window_config(window);
         let overlay = cx.new(|cx| OverlayModel::new(window, cx));
@@ -250,6 +253,7 @@ pub(crate) fn create_panel(cx: &mut App) -> WindowHandle<PanelRoot> {
             }
         })
     })
+    .await
     .expect("failed to create panel window")
 }
 
@@ -760,8 +764,8 @@ impl PanelRoot {
     ///
     /// The Settings tab additionally scrolls (F2 — its content routinely
     /// overflows [`SETTINGS_TAB_HEIGHT`]): `.id(..)` + `.overflow_y_scroll()`
-    /// is gpui 0.2's stateful-scroll idiom (`StatefulInteractiveElement`,
-    /// vendored `gpui-0.2.2/src/elements/div.rs`) for the simple case that
+    /// is gpui's stateful-scroll idiom (`StatefulInteractiveElement`,
+    /// `gpui-pre-0.3.16/src/elements/div.rs`) for the simple case that
     /// needs no explicit `ScrollHandle`. The Overlay tab stays
     /// `overflow_hidden` instead — its idle block/live transcript are
     /// already height-bounded, and scrolling live transcript would be

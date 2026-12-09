@@ -229,7 +229,7 @@ mod tests {
     fn a_window_of_blanks_emits_nothing_and_walks_every_frame() {
         let decoder = Scripted::new(|_, _| (BLANK, 1));
         let tokens = greedy_decode(&decoder, &Meta::tiny(), 20, 0).expect("decode");
-        assert!(tokens.is_empty());
+        assert_eq!(tokens, Vec::new());
         assert_eq!(spans(&decoder), [(0, 8), (8, 8), (16, 4)]);
     }
 

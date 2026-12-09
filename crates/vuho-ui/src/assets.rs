@@ -77,6 +77,6 @@ mod tests {
 
     #[test]
     fn lists_empty_for_an_unknown_prefix() {
-        assert!(Assets.list("nope").unwrap().is_empty());
+        assert_eq!(Assets.list("nope").unwrap(), Vec::<SharedString>::new());
     }
 }

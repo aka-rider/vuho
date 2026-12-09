@@ -300,7 +300,7 @@ mod tests {
     fn initial_t_past_enc_len_yields_empty_window() {
         let (emitted, next_t) = run_fixed(1, 1, 5, 7, 0);
 
-        assert!(emitted.is_empty());
+        assert_eq!(emitted, Vec::new());
         assert_eq!(next_t, 7);
     }
 
@@ -387,7 +387,7 @@ mod tests {
 
         let (emitted, _) = tdt_greedy(&numbered_frames(3), 3, 0, 0, &mut state, &model).unwrap();
 
-        assert!(emitted.is_empty());
+        assert_eq!(emitted, Vec::new());
         assert_eq!(
             model.calls(),
             [Call::Start, score(0, &[]), score(1, &[]), score(2, &[])]

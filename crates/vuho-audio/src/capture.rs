@@ -594,7 +594,7 @@ mod tests {
             assert_eq!(out.as_ptr(), input.as_ptr(), "mono path must not copy");
         }
         // Passthrough must not touch the scratch buffer at all.
-        assert!(scratch.is_empty());
+        assert_eq!(scratch, Vec::<f32>::new());
     }
 
     #[test]
