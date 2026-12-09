@@ -95,6 +95,8 @@ tempfile = "3"
 wl-clipboard-rs = "0.9"
 swayipc = "4"
 roxmltree = "0.21"
+# errno classification (toggle accept retries) and poll(2) on clipboard pipes.
+libc = "0.2"
 
 [workspace.lints.clippy]
 all = { level = "warn" }

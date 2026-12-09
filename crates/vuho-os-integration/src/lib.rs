@@ -77,6 +77,11 @@ pub enum OsError {
     #[cfg(target_os = "linux")]
     #[error("the running Vuho instance rejected the request: {0}")]
     ToggleRejected(String),
+    /// The toggle server stopped answering because nothing receives
+    /// dictation commands any more.
+    #[cfg(target_os = "linux")]
+    #[error("the dictation command channel closed; vuho --toggle no longer works")]
+    ToggleCommandsClosed,
     /// An I/O operation on the toggle socket or its lock file failed.
     #[cfg(target_os = "linux")]
     #[error("toggle socket: {context}: {source}")]
