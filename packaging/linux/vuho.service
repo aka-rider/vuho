@@ -1,0 +1,12 @@
+[Unit]
+Description=Vuho speech-to-text dictation
+Documentation=https://github.com/aka-rider/vuho
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/vuho
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target

@@ -33,6 +33,7 @@ BuildRequires:  gcc-c++
 BuildRequires:  clang
 BuildRequires:  cmake
 BuildRequires:  desktop-file-utils
+BuildRequires:  systemd-rpm-macros
 # -sys crates that locate their library through pkg-config (checked against
 # the gpui-pre 0.3.16 dependency tree in Cargo.lock):
 BuildRequires:  pkgconfig(alsa)
@@ -52,9 +53,8 @@ BuildRequires:  pkgconfig(wayland-client)
 Requires:       vulkan-loader
 Requires:       mesa-vulkan-drivers
 Requires:       libwayland-client
-# Paste: `wtype` sends the paste chord; xkeyboard-config's evdev.xml maps the
-# Sway layout name to a language.
-Requires:       wtype
+# xkeyboard-config's evdev.xml maps the Sway layout name to a language. (The
+# paste chord needs no helper: Vuho speaks the virtual keyboard protocol itself.)
 Requires:       xkeyboard-config
 
 %description
@@ -78,9 +78,18 @@ install -Dm755 %{vuho_target_dir}/release/vuho %{buildroot}%{_bindir}/vuho
 install -Dm644 packaging/linux/vuho.desktop %{buildroot}%{_datadir}/applications/vuho.desktop
 install -Dm644 packaging/linux/vuho.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/vuho.svg
 install -Dm644 packaging/linux/sway.conf %{buildroot}%{_datadir}/vuho/sway.conf
+install -Dm644 packaging/linux/vuho.service %{buildroot}%{_userunitdir}/vuho.service
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/vuho.desktop
+
+# The unit is not enabled for anyone (no preset); each user opts in with
+# systemctl --user enable --now vuho.service
+%post
+%systemd_user_post vuho.service
+
+%preun
+%systemd_user_preun vuho.service
 
 %files
 %license LICENSE
@@ -90,6 +99,7 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/vuho.desktop
 %{_datadir}/applications/vuho.desktop
 %{_datadir}/icons/hicolor/scalable/apps/vuho.svg
 %{_datadir}/vuho/
+%{_userunitdir}/vuho.service
 
 %changelog
 * Wed Dec 09 2026 Iurii Krasnoshchok <github@iurii.net> - %{version}-1
