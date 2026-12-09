@@ -7,7 +7,10 @@
 //! `<languageList>` of ISO 639-2/T codes; a variant without its own list
 //! types its layout's languages. [`LayoutLanguages`] turns that file into a
 //! description → Whisper-code map, keeping only languages
-//! [`map_bcp47_to_whisper`] supports.
+//! [`map_bcp47_to_whisper`] supports. A layout that types several supported
+//! languages (Belgian: Dutch, French, German) names none of them: guessing
+//! one would force the engine into the wrong language, so it maps to no
+//! language and the engine auto-detects (ADR-009).
 
 use std::collections::HashMap;
 
@@ -62,10 +65,11 @@ pub(crate) enum RegistryError {
     NoLayoutList,
 }
 
-/// Layout description → the Whisper code of the language it types.
-/// Descriptions whose languages are all unsupported are absent.
+/// Layout description → the Whisper code of the one supported language it
+/// types, or `None` when it types several. Descriptions whose languages are
+/// all unsupported are absent.
 #[derive(Debug)]
-pub(crate) struct LayoutLanguages(HashMap<String, &'static str>);
+pub(crate) struct LayoutLanguages(HashMap<String, Option<&'static str>>);
 
 impl LayoutLanguages {
     /// Parse the contents of an xkb registry file (`evdev.xml`).
@@ -94,17 +98,25 @@ impl LayoutLanguages {
         Ok(Self(map))
     }
 
+    /// Add the layouts of `extras` (`evdev.extras.xml`) this registry does
+    /// not describe; where both describe a layout, this one wins.
+    pub(crate) fn merge(&mut self, extras: Self) {
+        for (description, language) in extras.0 {
+            self.0.entry(description).or_insert(language);
+        }
+    }
+
     /// The Whisper code for the layout Sway names `description`, or `None`
-    /// when the registry has no such layout or it types no supported
-    /// language.
+    /// when the registry has no such layout, or it types no supported
+    /// language, or several.
     pub(crate) fn language_of(&self, description: &str) -> Option<&'static str> {
-        self.0.get(description).copied()
+        self.0.get(description).copied().flatten()
     }
 }
 
 /// Add one `<layout>` and its `<variant>`s. A variant with no (or an empty)
 /// `<languageList>` types its layout's languages.
-fn add_layout(map: &mut HashMap<String, &'static str>, layout: Node<'_, '_>) {
+fn add_layout(map: &mut HashMap<String, Option<&'static str>>, layout: Node<'_, '_>) {
     let Some((description, layout_langs)) = config_item(layout) else {
         return;
     };
@@ -124,12 +136,18 @@ fn add_layout(map: &mut HashMap<String, &'static str>, layout: Node<'_, '_>) {
     }
 }
 
-/// Record `description` → the first supported language in `iso639`
-/// (registry order); a description with none is left out.
-fn insert(map: &mut HashMap<String, &'static str>, description: &str, iso639: &[&str]) {
-    if let Some(code) = iso639.iter().find_map(|id| whisper_code(id)) {
-        map.insert(description.to_owned(), code);
-    }
+/// Record `description` → the one supported language in `iso639`, or
+/// `None` when it lists several; a description with none is left out.
+fn insert(map: &mut HashMap<String, Option<&'static str>>, description: &str, iso639: &[&str]) {
+    let mut codes: Vec<&'static str> = iso639.iter().filter_map(|id| whisper_code(id)).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    let language = match codes.as_slice() {
+        [] => return,
+        [code] => Some(*code),
+        [_, _, ..] => None,
+    };
+    map.insert(description.to_owned(), language);
 }
 
 /// A `<layout>`/`<variant>`'s `configItem`: its description and its own
@@ -163,10 +181,22 @@ mod tests {
 
     /// A trimmed-down `evdev.xml` with the shapes the real file has: a model
     /// list that also has descriptions, a layout with variants that inherit
-    /// or override its languages, a multi-language layout, a layout whose
-    /// language is unsupported, an empty `<languageList>`, and a layout with
-    /// no `<languageList>` at all.
+    /// or override its languages, a layout listing one supported and one
+    /// unsupported language, layouts listing several supported languages, a
+    /// layout whose language is unsupported, an empty `<languageList>`, and a
+    /// layout with no `<languageList>` at all.
     const FIXTURE: &str = include_str!("testdata/evdev_fixture.xml");
+
+    /// An `evdev.extras.xml` that redescribes main-file layouts differently
+    /// and adds one of its own.
+    const EXTRAS: &str = r"<xkbConfigRegistry><layoutList>
+        <layout><configItem><description>English (US)</description>
+            <languageList><iso639Id>rus</iso639Id></languageList></configItem></layout>
+        <layout><configItem><description>Belgian</description>
+            <languageList><iso639Id>nld</iso639Id></languageList></configItem></layout>
+        <layout><configItem><description>Russian (phonetic, extra)</description>
+            <languageList><iso639Id>rus</iso639Id></languageList></configItem></layout>
+    </layoutList></xkbConfigRegistry>";
 
     fn fixture() -> LayoutLanguages {
         LayoutLanguages::parse(FIXTURE).expect("fixture is a valid registry")
@@ -193,8 +223,32 @@ mod tests {
     }
 
     #[test]
-    fn a_multi_language_layout_takes_its_first_supported_language() {
+    fn unsupported_languages_do_not_make_a_layout_ambiguous() {
         assert_eq!(fixture().language_of("German (Switzerland)"), Some("de"));
+    }
+
+    #[test]
+    fn a_layout_typing_several_supported_languages_maps_to_nothing() {
+        assert_eq!(fixture().language_of("Belgian"), None);
+        assert_eq!(fixture().language_of("Serbo-Croatian (US)"), None);
+    }
+
+    #[test]
+    fn a_language_listed_twice_is_one_language() {
+        assert_eq!(fixture().language_of("English (doubled)"), Some("en"));
+    }
+
+    #[test]
+    fn merged_extras_add_layouts_but_never_override() {
+        let mut languages = fixture();
+        let extras = LayoutLanguages::parse(EXTRAS).expect("extras parse");
+        languages.merge(extras);
+        assert_eq!(languages.language_of("English (US)"), Some("en"));
+        assert_eq!(languages.language_of("Belgian"), None);
+        assert_eq!(
+            languages.language_of("Russian (phonetic, extra)"),
+            Some("ru")
+        );
     }
 
     #[test]
@@ -246,28 +300,26 @@ mod tests {
         }
     }
 
-    /// The installed registry, when there is one: the descriptions Sway
-    /// actually reports must resolve. Skips cleanly where xkeyboard-config
-    /// is not installed at the FHS path (e.g. NixOS).
+    /// The installed registry (and its extras), when there is one: the
+    /// descriptions Sway actually reports must resolve. Skips cleanly where
+    /// xkeyboard-config is not installed at the FHS path (e.g. NixOS).
     #[test]
     fn the_installed_registry_maps_common_layouts() {
-        let path = super::super::language::registry_path();
-        let Ok(xml) = std::fs::read_to_string(&path) else {
-            eprintln!("skipping: no xkb registry at {}", path.display());
+        use super::super::language::{load_registry, xkb_config_root};
+        let root = xkb_config_root();
+        if !root.join("rules/evdev.xml").exists() {
+            eprintln!("skipping: no xkb registry under {}", root.display());
             return;
-        };
-        let languages = LayoutLanguages::parse(&xml).expect("installed registry parses");
+        }
+        let languages = load_registry(&root).expect("installed registry parses");
         for (description, code) in [
-            ("English (US)", "en"),
-            ("Russian", "ru"),
-            ("German (Switzerland)", "de"),
-            ("Ukrainian", "uk"),
+            ("English (US)", Some("en")),
+            ("Russian", Some("ru")),
+            ("German (Switzerland)", Some("de")),
+            ("Ukrainian", Some("uk")),
+            ("Belgian", None),
         ] {
-            assert_eq!(
-                languages.language_of(description),
-                Some(code),
-                "{description}"
-            );
+            assert_eq!(languages.language_of(description), code, "{description}");
         }
     }
 }
