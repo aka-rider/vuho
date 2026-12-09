@@ -93,6 +93,10 @@ tempfile = "3"
 # Linux OS integration (ADR-024): clipboard over wlr/ext data-control,
 # Sway IPC for the focused app_id and the keyboard layout, evdev.xml parsing.
 wl-clipboard-rs = "0.9"
+# The paste chord, sent through the zwp_virtual_keyboard_v1 protocol in
+# process (same wayland-client wl-clipboard-rs and gpui already use).
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 swayipc = "4"
 roxmltree = "0.21"
 # Linux tray (ADR-024): a StatusNotifierItem over D-Bus. `blocking` runs the

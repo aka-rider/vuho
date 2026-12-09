@@ -1274,14 +1274,14 @@ mod tests {
     }
 
     /// A paste keystroke that fails after the text reached the clipboard
-    /// (on Linux: `wtype` missing or refused) is still a completed
+    /// (on Linux: no virtual keyboard protocol) is still a completed
     /// transcription: `ClipboardOnly`, naming the cause so the user can fix it.
     #[test]
     fn a_failed_paste_keystroke_completes_clipboard_only_and_names_the_cause() {
         let (_command_tx, command_rx) = crossbeam_channel::unbounded();
         let (event_tx, event_rx) = crossbeam_channel::unbounded();
         let injector: Injector =
-            Arc::new(|_: &str| Err(OsError::InjectionFailed("cannot run wtype".into())));
+            Arc::new(|_: &str| Err(OsError::InjectionFailed("no virtual keyboard".into())));
         let mut pipeline = DictationPipeline::new(
             command_rx,
             event_tx,
@@ -1307,7 +1307,7 @@ mod tests {
         let Some(InjectionOutcome::ClipboardOnly { reason }) = injection else {
             panic!("expected ClipboardOnly, got {injection:?}");
         };
-        assert!(reason.contains("cannot run wtype"), "{reason}");
+        assert!(reason.contains("no virtual keyboard"), "{reason}");
     }
 
     /// Property-style: drive the pipeline through many seeded-random

@@ -5,7 +5,7 @@
 //! [`OsError`] are shared; everything that talks to the OS lives in the
 //! `macos` module (`NSPasteboard`, `CGEvent`, TIS, `CGEventTap`,
 //! Accessibility/Input Monitoring) or the `linux` module (wl-clipboard-rs +
-//! `wtype`, Sway IPC, the `vuho --toggle` socket). Neither OS has stubs for
+//! a Wayland virtual keyboard, Sway IPC, the `vuho --toggle` socket). Neither OS has stubs for
 //! the other's items.
 
 mod language;
@@ -34,9 +34,9 @@ pub enum OsError {
     #[error("clipboard write failed: {0}")]
     ClipboardWrite(String),
     /// Synthesizing the paste keystroke failed (`CGEvent` on macOS; on
-    /// Linux, reading the focused window over Sway IPC or running `wtype`);
-    /// the text is already on the clipboard. Carries the reason (for
-    /// `wtype`, its exit status and stderr).
+    /// Linux, reading the focused window over Sway IPC or tapping the chord
+    /// on a Wayland virtual keyboard); the text is already on the
+    /// clipboard. Carries the reason.
     #[error("text injection failed: {0}")]
     InjectionFailed(String),
     /// Reading the active TIS keyboard input source failed.

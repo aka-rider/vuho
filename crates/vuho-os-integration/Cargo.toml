@@ -23,6 +23,8 @@ block2 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = { workspace = true }
+wayland-client = { workspace = true }
+wayland-protocols-misc = { workspace = true }
 swayipc = { workspace = true }
 roxmltree = { workspace = true }
 libc = { workspace = true }
