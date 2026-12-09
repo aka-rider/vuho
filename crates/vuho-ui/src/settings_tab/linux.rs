@@ -3,7 +3,7 @@
 //! no TCC) and no hotkey presets: Wayland gives an app no global hotkeys,
 //! so the key is a Sway binding that runs `vuho --toggle`.
 
-use gpui::{div, prelude::*, Context, Div, IntoElement};
+use gpui::{div, prelude::*, Context, Div};
 use vuho_os_integration::ToggleServer;
 
 use super::{model_status_line, SettingsTab};
@@ -34,26 +34,28 @@ impl SettingsTab {
         microphone: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let hotkey_state = self.status.read(cx).hotkey;
+        let hotkey_state = &self.status.read(cx).hotkey;
+        let toggle_row = render_toggle_row(hotkey_state);
         column
             .child(self.render_mic_row(microphone, cx))
-            .child(render_toggle_row(hotkey_state))
+            .child(toggle_row)
     }
 }
 
 /// The dictation-key row: the binding hint, then whether Vuho is answering
-/// `vuho --toggle` (`HotkeyState::Failed` means the socket server did not
-/// start).
-fn render_toggle_row(hotkey_state: HotkeyState) -> impl IntoElement {
-    let (state, color) = match hotkey_state {
-        HotkeyState::Active(_) => (SERVER_LISTENING, theme::OK_GREEN),
-        HotkeyState::Failed(_) => (SERVER_FAILED, theme::ERROR_RED),
-    };
-    div()
+/// `vuho --toggle` — on `HotkeyState::Failed` (the socket server did not
+/// start, or stopped later) with the error that stopped it.
+fn render_toggle_row(hotkey_state: &HotkeyState) -> Div {
+    let row = div()
         .flex()
         .flex_col()
         .gap_1()
         .child(theme::section_label("Hotkey"))
-        .child(model_status_line(BINDING_HINT, theme::TEXT_SECONDARY))
-        .child(model_status_line(state, color))
+        .child(model_status_line(BINDING_HINT, theme::TEXT_SECONDARY));
+    match hotkey_state {
+        HotkeyState::Active(_) => row.child(model_status_line(SERVER_LISTENING, theme::OK_GREEN)),
+        HotkeyState::Failed { reason, .. } => row
+            .child(model_status_line(SERVER_FAILED, theme::ERROR_RED))
+            .child(model_status_line(reason.clone(), theme::ERROR_RED)),
+    }
 }

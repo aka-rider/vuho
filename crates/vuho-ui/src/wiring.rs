@@ -215,7 +215,7 @@ pub(crate) fn wire_production(
     // The sole tray install reaching production (the other, the macOS
     // gate path, never wires production at all); paints the tray itself
     // (F21).
-    platform::install_tray(cmd_tx.clone(), ui_tx.clone(), &status.read(cx).composite());
+    platform::install_tray(cmd_tx.clone(), ui_tx.clone(), status.read(cx));
 
     spawn_warmup_and_bridge(
         cmd_rx,
@@ -953,6 +953,7 @@ fn spawn_download_thread(model_id: &str) -> (Receiver<DownloadOutcome>, Receiver
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scratch_dir::ScratchDir;
 
     // ── Test fixtures ───────────────────────────────────────────────────
 
@@ -960,8 +961,12 @@ mod tests {
         crossbeam_channel::unbounded().0
     }
 
-    fn dummy_settings() -> Arc<SettingsStore> {
-        Arc::new(SettingsStore::new_temp("wiring-provisioning-test"))
+    /// A settings store in its own scratch directory; keep the directory
+    /// alive as long as the store is used.
+    fn dummy_settings() -> (ScratchDir, Arc<SettingsStore>) {
+        let dir = ScratchDir::new("wiring-provisioning");
+        let store = SettingsStore::load_from(dir.path().join("settings.json"));
+        (dir, Arc::new(store))
     }
 
     fn default_model() -> &'static str {
@@ -1040,14 +1045,13 @@ mod tests {
         }
     }
 
+    /// A session over [`FakeEngine`]. Its settings directory is removed at
+    /// once: no session is ever started, so the store is never read again
+    /// or written.
     fn fake_session() -> DictationSession {
         let injector: vuho_dictation::Injector = Arc::new(|_: &str| Ok(()));
-        DictationSession::new(
-            dummy_event_tx(),
-            Box::new(FakeEngine),
-            dummy_settings(),
-            injector,
-        )
+        let (_dir, settings) = dummy_settings();
+        DictationSession::new(dummy_event_tx(), Box::new(FakeEngine), settings, injector)
     }
 
     /// A `Phase::Ready` built from [`FakeEngine`] — for tests of the
@@ -1153,7 +1157,7 @@ mod tests {
         let (ui_tx, ui_rx) = crossbeam_channel::unbounded::<UiCommand>();
         let handle = std::thread::spawn(move || {
             let event_tx = dummy_event_tx();
-            let settings = dummy_settings();
+            let (_dir, settings) = dummy_settings();
             run_provisioning_loop(
                 &cmd_rx,
                 &provision_rx,
@@ -1172,13 +1176,13 @@ mod tests {
 
     #[test]
     fn no_persisted_speech_model_selects_the_manifest_default() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         assert_eq!(selected_model_id(&settings), default_model());
     }
 
     #[test]
     fn an_unknown_persisted_speech_model_falls_back_to_the_manifest_default() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         settings
             .update(|s| s.speech_model = Some("a-model-this-build-does-not-ship".to_owned()))
             .expect("temp settings are writable");
@@ -1192,7 +1196,7 @@ mod tests {
 
     #[test]
     fn a_known_persisted_speech_model_this_os_runs_is_selected() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let models = &vuho_model_paths::manifest().stt.models;
         for (id, _) in models
             .iter()
@@ -1209,7 +1213,7 @@ mod tests {
     /// cannot run; it must fall back to this OS's default, never be loaded.
     #[test]
     fn a_persisted_speech_model_of_the_other_os_falls_back_to_the_default() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let models = &vuho_model_paths::manifest().stt.models;
         let mut other_os = models
             .iter()
@@ -1354,7 +1358,7 @@ mod tests {
         drop(cmd_tx);
         drop(provision_tx);
         let event_tx = dummy_event_tx();
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
 
         run_provisioning_loop(
             &cmd_rx,
@@ -1405,7 +1409,7 @@ mod tests {
         drop(cmd_tx);
         drop(provision_tx);
         let event_tx = dummy_event_tx();
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
 
         run_provisioning_loop(
             &cmd_rx,
@@ -1709,7 +1713,7 @@ mod tests {
 
     #[test]
     fn selecting_a_model_while_downloading_persists_it_without_touching_the_download() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let target = vuho_model_paths::manifest()
             .stt
             .models
@@ -1732,7 +1736,7 @@ mod tests {
 
     #[test]
     fn selecting_an_unknown_model_changes_nothing() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let (phase, outcome) = on_select_model_command(
             needs_model(ModelStatus::Missing { total_bytes: 1 }),
             "no-such-model",
@@ -1748,7 +1752,7 @@ mod tests {
 
     #[test]
     fn deleting_the_in_flight_model_is_refused_and_leaves_the_phase_alone() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let event_tx = dummy_event_tx();
         let phase = on_delete_command(
             downloading("a", ModelStatus::Verifying),
@@ -1761,7 +1765,7 @@ mod tests {
 
     #[test]
     fn deleting_the_selected_model_is_refused() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let event_tx = dummy_event_tx();
         let selected = selected_model_id(&settings);
         let phase = on_delete_command(fake_ready_phase(), &selected, &event_tx, &settings);
@@ -1770,7 +1774,7 @@ mod tests {
 
     #[test]
     fn deleting_from_needs_model_leaves_the_phase_alone() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let event_tx = dummy_event_tx();
         let phase = on_delete_command(
             needs_model(ModelStatus::Missing { total_bytes: 1 }),
@@ -1783,7 +1787,7 @@ mod tests {
 
     #[test]
     fn deleting_from_engine_failed_leaves_the_phase_alone() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let event_tx = dummy_event_tx();
         let phase = on_delete_command(
             Phase::EngineFailed("boom".to_owned()),
@@ -1824,7 +1828,7 @@ mod tests {
 
     #[test]
     fn failed_download_outside_downloading_is_left_unchanged() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let phase = on_download_completed(
             needs_model(ModelStatus::Missing { total_bytes: 5 }),
             DownloadOutcome::Failed("simulated".to_owned()),
@@ -1842,7 +1846,7 @@ mod tests {
 
     #[test]
     fn failed_download_from_downloading_carries_the_message_into_needs_model() {
-        let settings = dummy_settings();
+        let (_dir, settings) = dummy_settings();
         let phase = on_download_completed(
             downloading(
                 "a",

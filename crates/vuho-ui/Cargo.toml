@@ -21,12 +21,14 @@ gpui = { package = "gpui-pre", version = "=0.3.16" }
 # with gpui 0.2.2 (no `runtime_shaders`).
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit"] }
 vuho-domain = { workspace = true }
-vuho-stt-engine = { workspace = true }
-vuho-dictation = { workspace = true }
-vuho-model-fetch = { workspace = true }
-vuho-model-paths = { workspace = true }
-vuho-os-integration = { workspace = true }
-vuho-settings = { workspace = true }
+# Production-only (the `production` feature below): the demo build compiles
+# out every module that uses them.
+vuho-stt-engine = { workspace = true, optional = true }
+vuho-dictation = { workspace = true, optional = true }
+vuho-model-fetch = { workspace = true, optional = true }
+vuho-model-paths = { workspace = true, optional = true }
+vuho-os-integration = { workspace = true, optional = true }
+vuho-settings = { workspace = true, optional = true }
 crossbeam-channel = { workspace = true }
 fastrand = { workspace = true }
 env_logger = { workspace = true }
@@ -42,16 +44,25 @@ dispatch2 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["wayland"] }
-ksni = { workspace = true }
-
-[dev-dependencies]
-# Enables `SettingsStore::new_temp` for `wiring.rs`'s provisioning-state-machine
-# property test — the `test-util` feature is only active for test/bench builds
-# (resolver v2), never in the shipped binary.
-vuho-settings = { workspace = true, features = ["test-util"] }
+ksni = { workspace = true, optional = true }
 
 [features]
-default = []
+# Exactly one of `production` (the default) and `demo` must be on; `main.rs`
+# turns any other combination into a compile error. Cargo has no negative
+# features, so the demo build drops `production` with
+# `--no-default-features --features demo` — which is what keeps the
+# production-only dependencies out of it (and cargo's `unused_dependencies`
+# lint quiet).
+default = ["production"]
+production = [
+    "dep:vuho-stt-engine",
+    "dep:vuho-dictation",
+    "dep:vuho-model-fetch",
+    "dep:vuho-model-paths",
+    "dep:vuho-os-integration",
+    "dep:vuho-settings",
+    "dep:ksni",
+]
 demo = []
 
 [lints]

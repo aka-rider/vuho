@@ -42,7 +42,7 @@ impl SettingsTab {
         let (hotkey_state, permissions_missing, launch_blocked) = {
             let status = self.status.read(cx);
             (
-                status.hotkey,
+                status.hotkey.clone(),
                 status.permissions_missing.clone(),
                 status.launch_blocked,
             )
@@ -51,11 +51,11 @@ impl SettingsTab {
             .child(render_permissions_section(
                 &permissions_missing,
                 launch_blocked,
-                hotkey_state,
+                &hotkey_state,
                 cx,
             ))
             .child(self.render_mic_row(microphone, cx))
-            .child(self.render_hotkey_row(hotkey_state, cx))
+            .child(self.render_hotkey_row(&hotkey_state, cx))
     }
 
     /// Connect a just-started production hotkey listener into this tab —
@@ -101,19 +101,21 @@ impl SettingsTab {
             listener.start(&live.cmd_tx, hotkey_presets::to_hotkey_config(preset))
         };
 
-        let new_state = if start_result.is_ok() {
-            HotkeyState::Active(preset)
-        } else {
-            HotkeyState::Failed(preset)
+        let new_state = match start_result {
+            Ok(()) => HotkeyState::Active(preset),
+            Err(e) => {
+                log::warn!("settings_tab: hotkey rebind failed: {e}");
+                permissions::prompt_accessibility();
+                HotkeyState::Failed {
+                    trigger: preset,
+                    reason: e.to_string().into(),
+                }
+            }
         };
         self.status.update(cx, |model, cx| {
             model.hotkey = new_state;
             cx.notify();
         });
-
-        if start_result.is_err() {
-            permissions::prompt_accessibility();
-        }
         cx.notify();
     }
 
@@ -122,7 +124,7 @@ impl SettingsTab {
     /// bind (`HotkeyState::Failed`).
     fn render_hotkey_row(
         &self,
-        hotkey_state: HotkeyState,
+        hotkey_state: &HotkeyState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut column = div()
@@ -155,7 +157,7 @@ impl SettingsTab {
             column = column.child(options);
         }
 
-        if matches!(hotkey_state, HotkeyState::Failed(_)) {
+        if matches!(hotkey_state, HotkeyState::Failed { .. }) {
             column = column.child(
                 div()
                     .flex()
@@ -185,9 +187,12 @@ impl SettingsTab {
 /// The label to show for a hotkey state — the preset it carries either way,
 /// whether currently active or failed to bind (both need a label to render).
 #[must_use]
-fn hotkey_label(state: HotkeyState) -> &'static str {
+fn hotkey_label(state: &HotkeyState) -> &'static str {
     match state {
-        HotkeyState::Active(preset) | HotkeyState::Failed(preset) => preset.label(),
+        HotkeyState::Active(preset)
+        | HotkeyState::Failed {
+            trigger: preset, ..
+        } => preset.label(),
     }
 }
 
@@ -235,7 +240,7 @@ fn permission_row_kind(access: Access, is_accessibility: bool, hotkey_failed: bo
 fn render_permissions_section(
     permissions_missing: &[(Permission, Access)],
     launch_blocked: bool,
-    hotkey: HotkeyState,
+    hotkey: &HotkeyState,
     cx: &mut Context<SettingsTab>,
 ) -> impl IntoElement {
     let mut card = theme::section_card()
@@ -247,7 +252,7 @@ fn render_permissions_section(
     if permissions_missing.is_empty() && !launch_blocked {
         card = card.child(render_all_granted_row());
     } else {
-        let hotkey_failed = matches!(hotkey, HotkeyState::Failed(_));
+        let hotkey_failed = matches!(hotkey, HotkeyState::Failed { .. });
         for permission in Permission::ALL {
             let access = permission_access(permissions_missing, permission);
             card = card.child(render_permission_row(permission, access, hotkey_failed, cx));
@@ -473,11 +478,14 @@ mod tests {
     #[test]
     fn hotkey_label_reads_the_carried_preset_either_way() {
         assert_eq!(
-            hotkey_label(HotkeyState::Active(HotkeySetting::CapsLock)),
+            hotkey_label(&HotkeyState::Active(HotkeySetting::CapsLock)),
             HotkeySetting::CapsLock.label()
         );
         assert_eq!(
-            hotkey_label(HotkeyState::Failed(HotkeySetting::OptionSpace)),
+            hotkey_label(&HotkeyState::Failed {
+                trigger: HotkeySetting::OptionSpace,
+                reason: "lizard".into(),
+            }),
             HotkeySetting::OptionSpace.label()
         );
     }

@@ -5,10 +5,10 @@
 //! (a hidden overlay popup, a lazily-opened settings window, and a separate
 //! permission/model readiness window).
 //!
-//! --demo mode: `cargo run -p vuho-ui --features demo` simulates dictation
-//! events with synthetic transcript updates, no mic or engine required —
-//! the panel has no tab strip in demo mode (no `StatusModel`/`SettingsTab`/
-//! permissions to show a Settings tab of).
+//! --demo mode: `cargo run -p vuho-ui --no-default-features --features demo`
+//! simulates dictation events with synthetic transcript updates, no mic or
+//! engine required — the panel has no tab strip in demo mode (no
+//! `StatusModel`/`SettingsTab`/permissions to show a Settings tab of).
 //!
 //! **One OS fork (ADR-024):** everything that talks to the OS lives in the
 //! `macos` module (`NSPanel`, the menu-bar item, TCC permissions, the
@@ -27,6 +27,15 @@
 //! production and demo; [`wiring`] owns production-only startup (dictation
 //! session, provisioning, tray); `demo` (only compiled with `--features
 //! demo`) owns the synthetic event generator.
+
+// The two builds are exclusive (`Cargo.toml`'s `[features]`): `production`
+// pulls in the dependencies only it uses, `demo` replaces its entry path.
+#[cfg(all(feature = "demo", feature = "production"))]
+compile_error!(
+    "the demo build excludes production: build it with `--no-default-features --features demo`"
+);
+#[cfg(not(any(feature = "demo", feature = "production")))]
+compile_error!("enable one build: the default `production` feature, or `demo`");
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -57,6 +66,8 @@ mod demo;
 mod event_loop;
 #[cfg(not(feature = "demo"))]
 mod readiness;
+#[cfg(all(test, not(feature = "demo")))]
+mod scratch_dir;
 #[cfg(not(feature = "demo"))]
 mod settings_tab;
 mod theme;
@@ -82,23 +93,22 @@ fn main() {
     platform::main();
 }
 
-/// Start GPUI with the crate's assets and the accessory activation policy
-/// (no Dock icon, non-activating), then hand over to `setup` — the one GPUI
-/// entry both OSes' `platform::main` go through.
+/// Start GPUI — the OS's [`platform::application`], with the crate's
+/// assets — then hand over to `setup`: the one GPUI entry both OSes'
+/// `platform::main` go through.
 fn run_app(setup: impl FnOnce(&mut App) + 'static) {
-    gpui_platform::application()
+    platform::application()
         .with_assets(assets::Assets)
-        .run(move |cx: &mut App| {
-            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
-            setup(cx);
-        });
+        .run(setup);
 }
 
 /// The demo entry path: open the panel and feed it synthetic events.
 #[cfg(feature = "demo")]
 fn run_demo(cx: &mut App) {
     cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-        let panel = panel::create_panel(cx).await;
+        let Some(panel) = panel::create_panel(cx).await else {
+            return;
+        };
         cx.update(|cx| demo::run_demo_mode(panel, cx));
     })
     .detach();
@@ -142,7 +152,10 @@ fn run_production(cx: &mut App, finish: impl FnOnce(Started, &mut App) + 'static
         settings_tab::SettingsTab::new(status.clone(), settings.clone(), provision_tx, cx)
     });
     cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-        let panel = panel::create_panel(status.clone(), settings_tab.clone(), cx).await;
+        let Some(panel) = panel::create_panel(status.clone(), settings_tab.clone(), cx).await
+        else {
+            return;
+        };
         let started = Started {
             panel,
             settings,
@@ -196,7 +209,7 @@ fn build_status_model(
     // no-op until the tray is actually installed (`platform`'s
     // `run_with_panel`, whichever startup branch it takes).
     cx.observe(&status, |status, cx| {
-        platform::sync_tray(&status.read(cx).composite());
+        platform::sync_tray(status.read(cx));
     })
     .detach();
     status

@@ -43,6 +43,18 @@ mod actions {
     gpui::actions!(vuho, [Quit, SelectSettingsTab, ClosePanel]);
 }
 
+/// The GPUI application, started as an accessory (no Dock icon,
+/// non-activating). Set through `with_windowing(Headless)` because that is
+/// the only gpui-pre hook that runs before `NSApplication`'s run loop: on
+/// macOS it sets nothing but the `Accessory` activation policy (the
+/// platform still opens windows), and gpui-pre applies an `Accessory`
+/// policy before launch. Setting it from the `run` callback instead came
+/// too late — `didFinishLaunching` had already applied the default
+/// `Regular`, so the Dock icon could flash on every launch.
+pub(crate) fn application() -> gpui::Application {
+    gpui_platform::application().with_windowing(gpui::WindowingRequest::Headless)
+}
+
 /// The macOS entry point: GPUI straight away (no command line), with the
 /// quit binding in both builds.
 pub(crate) fn main() {

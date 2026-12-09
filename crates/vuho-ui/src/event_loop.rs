@@ -337,7 +337,8 @@ pub(crate) fn spawn_event_drain(
 
 /// Drain `UiCommand`s from the tray (the macOS status-bar menu's objc2
 /// delegate, the Linux `StatusNotifierItem` thread — neither has a GPUI handle
-/// of its own) and the provisioning thread into panel transitions.
+/// of its own), the provisioning thread and, on Linux, the `vuho --toggle`
+/// watcher into panel transitions ([`apply_ui_command`]).
 ///
 /// Mirrors [`spawn_event_drain`]'s poll-and-detach shape.
 #[cfg(not(feature = "demo"))]
@@ -356,57 +357,76 @@ pub(crate) fn spawn_ui_drain(
                     return;
                 };
                 for command in commands {
-                    match command {
-                        crate::app_state::UiCommand::OpenPanel => {
-                            cx.update(|cx| panel::open_from_tray(panel, cx));
-                        }
-                        crate::app_state::UiCommand::ModelStatus(model_status) => {
-                            let failed =
-                                matches!(model_status, vuho_domain::ModelStatus::Failed { .. });
-                            status.update(&mut cx, |model, cx| {
-                                model.model = Some(model_status.clone());
-                                cx.notify();
-                            });
-                            // Routine Downloading/Verifying ticks must never
-                            // surface the panel — only a `Failed` status the
-                            // user actually needs to act on, and only if the
-                            // panel isn't already open (never steal focus
-                            // from whatever the user is doing).
-                            if failed {
-                                let shown = cx.update(|cx| panel::is_shown(panel, cx));
-                                if !shown {
-                                    cx.update(|cx| {
-                                        panel::show(panel, panel::Tab::Settings, cx);
-                                    });
-                                }
-                            }
-                        }
-                        crate::app_state::UiCommand::ModelList(models) => {
-                            status.update(&mut cx, |model, cx| {
-                                model.models = models;
-                                cx.notify();
-                            });
-                        }
-                        crate::app_state::UiCommand::EngineReady(Ok(())) => {
-                            status.update(&mut cx, |model, cx| {
-                                model.engine = crate::app_status::EngineState::Ready;
-                                cx.notify();
-                            });
-                        }
-                        crate::app_state::UiCommand::EngineReady(Err(e)) => {
-                            log::error!("vuho: engine warmup failed: {e}");
-                            status.update(&mut cx, |model, cx| {
-                                model.engine = crate::app_status::EngineState::Failed(e.clone());
-                                cx.notify();
-                            });
-                        }
-                    }
+                    apply_ui_command(command, panel, &status, &mut cx);
                 }
                 cx.background_executor().timer(DRAIN_POLL_INTERVAL).await;
             }
         }
     })
     .detach();
+}
+
+/// Apply one `UiCommand`: write what it reports into `status`, and surface
+/// the panel on the Settings tab for the two failures the user has to act
+/// on — a failed model and (Linux) a dictation trigger that stopped.
+#[cfg(not(feature = "demo"))]
+fn apply_ui_command(
+    command: crate::app_state::UiCommand,
+    panel: WindowHandle<PanelRoot>,
+    status: &StatusHandle,
+    cx: &mut gpui::AsyncApp,
+) {
+    use crate::app_state::UiCommand;
+    use crate::app_status::EngineState;
+
+    match command {
+        UiCommand::OpenPanel => cx.update(|cx| panel::open_from_tray(panel, cx)),
+        UiCommand::ModelStatus(model_status) => {
+            let failed = matches!(model_status, vuho_domain::ModelStatus::Failed { .. });
+            status.update(cx, |model, cx| {
+                model.model = Some(model_status);
+                cx.notify();
+            });
+            if failed {
+                show_settings_unless_shown(panel, cx);
+            }
+        }
+        UiCommand::ModelList(models) => status.update(cx, |model, cx| {
+            model.models = models;
+            cx.notify();
+        }),
+        UiCommand::EngineReady(Ok(())) => status.update(cx, |model, cx| {
+            model.engine = EngineState::Ready;
+            cx.notify();
+        }),
+        UiCommand::EngineReady(Err(e)) => {
+            log::error!("vuho: engine warmup failed: {e}");
+            status.update(cx, |model, cx| {
+                model.engine = EngineState::Failed(e);
+                cx.notify();
+            });
+        }
+        #[cfg(target_os = "linux")]
+        UiCommand::TriggerFailed(hotkey) => {
+            status.update(cx, |model, cx| {
+                model.hotkey = hotkey;
+                cx.notify();
+            });
+            show_settings_unless_shown(panel, cx);
+        }
+    }
+}
+
+/// Open the panel on its Settings tab — unless it is already open, in
+/// which case it stays as it is: a routine report must never steal the
+/// panel from whatever the user is doing with it.
+#[cfg(not(feature = "demo"))]
+fn show_settings_unless_shown(panel: WindowHandle<PanelRoot>, cx: &mut gpui::AsyncApp) {
+    cx.update(|cx| {
+        if !panel::is_shown(panel, cx) {
+            panel::show(panel, panel::Tab::Settings, cx);
+        }
+    });
 }
 
 #[cfg(test)]

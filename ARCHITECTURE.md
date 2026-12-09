@@ -1786,7 +1786,7 @@ to every backend.
   forgetting one is a compile error on the OS that has it.
 - macOS builds are unchanged in behaviour; the `TdtStep` refactor keeps CoreML's call sequence.
   It could only be verified by macOS tests the Linux author could not run, so the first macOS build
-  after this change must run `cargo test`, `cargo test -p vuho-ui --features demo` and the
+  after this change must run `cargo test`, `cargo test -p vuho-ui --no-default-features --features demo` and the
   `test-stt-ffi` gate for all three CoreML models.
 - Two ORT-era facts to keep in mind: `ort` is now a dependency of ASR, not only VAD; and the
   pin means upgrading `voice_activity_detector` and `ort` is one coordinated change.
@@ -1815,6 +1815,9 @@ of through `voice_activity_detector`.
 >   answers); a plain `vuho` claims the single-instance lock before any window opens (a second
 >   launch exits 1); the claimed socket starts serving once `wire_production` returns the command
 >   sender. The Settings tab shows the `exec vuho --toggle` binding hint instead of presets.
+>   A server that stops on its own (`ToggleServer::failures`) is watched by the `vuho-toggle-watch`
+>   thread and becomes `HotkeyState::Failed { reason }`, shown in the Settings tab, the panel and
+>   the tray, because a dead toggle key otherwise fails silently.
 > - **No key bindings, no permissions.** With no keyboard interactivity GPUI key bindings could
 >   never fire, so Linux registers none; Linux's `Permission`/`Access` are empty enums, so the
 >   permission gate, rows and poll are inert by type, not by a flag.

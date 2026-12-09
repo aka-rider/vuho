@@ -29,6 +29,12 @@ pub(crate) use app::{configured_trigger, prepare_dictation};
 #[cfg(not(feature = "demo"))]
 pub(crate) use tray::{install as install_tray, sync as sync_tray};
 
+/// The GPUI application: gpui's own default, windowed on the session's
+/// Wayland display (Linux has no activation policy to set).
+pub(crate) fn application() -> gpui::Application {
+    gpui_platform::application()
+}
+
 /// The Linux entry point (demo build): GPUI straight away.
 #[cfg(feature = "demo")]
 pub(crate) fn main() {

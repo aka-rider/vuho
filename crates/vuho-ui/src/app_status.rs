@@ -37,14 +37,21 @@ pub(crate) enum EngineState {
 /// The trigger is per OS ([`Trigger`]): on macOS a `HotkeyListener` preset,
 /// which can fail to (re)start — e.g. the settings window live-rebinds it
 /// (`stop()` + `start()`) and the new chord's `CGEventTap` setup fails; on
-/// Linux the `vuho --toggle` socket server, which can fail to start serving.
-/// Either way dictation stays reachable via the tray toggle. Carries the
-/// trigger in both arms so [`StatusModel::idle_headline`] always has its
-/// label to render, whether or not it is actually live.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Linux the `vuho --toggle` socket server, which can fail to start serving
+/// or stop serving later (`ToggleServer::failures`). Either way dictation
+/// stays reachable via the tray toggle. Carries the trigger in both arms so
+/// the Settings tab always has its label to render, whether or not it is
+/// actually live.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HotkeyState {
     Active(Trigger),
-    Failed(Trigger),
+    /// The trigger is not listening. `reason` is the error that stopped it,
+    /// shown to the user (the panel's idle sub-line; on Linux also the
+    /// Settings tab and the tray).
+    Failed {
+        trigger: Trigger,
+        reason: SharedString,
+    },
 }
 
 /// The single source of truth for app state — feeds the tray icon/menu, the
@@ -194,7 +201,7 @@ impl StatusModel {
                 SharedString::from("Getting ready"),
                 Some(SharedString::from("Warming up the speech engine…")),
             ),
-            CompositeStatus::Ready => ready_headline(self.hotkey),
+            CompositeStatus::Ready => ready_headline(&self.hotkey),
         }
     }
 }
@@ -248,15 +255,15 @@ fn engine_failed_headline(engine: &EngineState) -> (SharedString, Option<SharedS
     (SharedString::from("Engine unavailable"), sub)
 }
 
-/// [`CompositeStatus::Ready`]'s headline: an inactive-hotkey warning, or
-/// "press `<label>` to dictate" with the label read from the carried
-/// [`Trigger`] — never hardcoded, since the macOS preset is
-/// user-configurable.
-fn ready_headline(hotkey: HotkeyState) -> (SharedString, Option<SharedString>) {
+/// [`CompositeStatus::Ready`]'s headline: an inactive-hotkey warning with
+/// the error that stopped it as the sub-line, or "press `<label>` to
+/// dictate" with the label read from the carried [`Trigger`] — never
+/// hardcoded, since the macOS preset is user-configurable.
+fn ready_headline(hotkey: &HotkeyState) -> (SharedString, Option<SharedString>) {
     match hotkey {
-        HotkeyState::Failed(_) => (
+        HotkeyState::Failed { reason, .. } => (
             SharedString::from("Hotkey inactive — use the menu-bar icon, or fix in Settings"),
-            None,
+            Some(reason.clone()),
         ),
         HotkeyState::Active(preset) => (
             SharedString::from(format!("Press {} to dictate", preset.label())),
@@ -635,11 +642,14 @@ mod tests {
     #[test]
     fn idle_headline_hotkey_failed() {
         let mut model = base_model();
-        model.hotkey = HotkeyState::Failed(Trigger::default());
+        model.hotkey = HotkeyState::Failed {
+            trigger: Trigger::default(),
+            reason: SharedString::from("lizard ate the socket"),
+        };
         let (headline, sub) = model.idle_headline();
         assert!(headline.contains("Hotkey inactive"));
         assert!(headline.contains("Settings"));
-        assert!(sub.is_none());
+        assert_eq!(sub.as_deref(), Some("lizard ate the socket"));
     }
 
     #[test]

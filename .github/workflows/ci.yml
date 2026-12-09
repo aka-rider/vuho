@@ -94,10 +94,10 @@ jobs:
       # The demo build compiles a different `#[cfg]` surface of vuho-ui
       # (CLAUDE.md), so it is linted and tested on its own.
       - name: Clippy (vuho-ui demo build, deny warnings)
-        run: cargo clippy -p vuho-ui --all-targets --features demo -- -D warnings
+        run: cargo clippy -p vuho-ui --all-targets --no-default-features --features demo -- -D warnings
 
       - name: Test (Linux-ready crates)
         run: cargo test ${{ env.LINUX_CRATES }}
 
       - name: Test (vuho-ui demo build)
-        run: cargo test -p vuho-ui --features demo
+        run: cargo test -p vuho-ui --no-default-features --features demo

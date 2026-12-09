@@ -1,8 +1,11 @@
 //! `UiCommand`: commands sent from non-GPUI contexts (the status-bar menu's
-//! objc2 delegate, the provisioning thread) into the GPUI foreground task
+//! objc2 delegate, the provisioning thread, the Linux toggle watcher) into the GPUI foreground task
 //! that owns the panel window (`event_loop::spawn_ui_drain`).
 
 use vuho_domain::ModelStatus;
+
+#[cfg(target_os = "linux")]
+use crate::app_status::HotkeyState;
 use vuho_model_fetch::ModelAvailability;
 
 /// Commands sent from non-GPUI contexts into the GPUI foreground task that
@@ -29,4 +32,11 @@ pub(crate) enum UiCommand {
     /// warmup failure means dictation can never start and the user must be
     /// told why.
     EngineReady(Result<(), String>),
+    /// The dictation trigger stopped on its own, off the GPUI thread: on
+    /// Linux the `vuho --toggle` server (`ToggleServer::failures`, watched
+    /// by `linux::app`). Always a [`HotkeyState::Failed`] carrying the
+    /// error; it also surfaces the panel on the Settings tab, since the
+    /// user's toggle key now does nothing.
+    #[cfg(target_os = "linux")]
+    TriggerFailed(HotkeyState),
 }

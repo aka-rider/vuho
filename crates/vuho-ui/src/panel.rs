@@ -204,15 +204,16 @@ fn panel_window_options(bounds: Bounds<Pixels>) -> WindowOptions {
 ///
 /// `async` because GPUI opens windows on the next foreground tick
 /// (`App::open_window` returns a `Task`): the caller continues with the
-/// handle once this resolves.
+/// handle once this resolves. `None` when the window could not be opened
+/// ([`panel_or_quit`]: the app is then quitting).
 #[cfg(not(feature = "demo"))]
 pub(crate) async fn create_panel(
     status: Entity<StatusModel>,
     settings: Entity<SettingsTab>,
     cx: &mut AsyncApp,
-) -> WindowHandle<PanelRoot> {
+) -> Option<WindowHandle<PanelRoot>> {
     let options = cx.update(|cx| panel_window_options(panel_bounds(cx, Tab::Overlay)));
-    cx.open_window(options, move |window, cx| {
+    let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title("Vuho");
         surface::apply_window_config(window);
         let overlay = cx.new(|cx| OverlayModel::new(window, cx));
@@ -233,19 +234,18 @@ pub(crate) async fn create_panel(
                 status,
             }
         })
-    })
-    .await
-    .expect("failed to create panel window")
+    });
+    panel_or_quit(opened.await, cx)
 }
 
 /// Create the panel window — demo build: just the overlay entity, no
 /// `StatusModel`/`SettingsTab` (the demo has no menu bar, no settings, no
-/// permissions to show). `async` for the same reason as the production
-/// build's `create_panel`.
+/// permissions to show). `async`, and `None` on failure, for the same
+/// reasons as the production build's `create_panel`.
 #[cfg(feature = "demo")]
-pub(crate) async fn create_panel(cx: &mut AsyncApp) -> WindowHandle<PanelRoot> {
+pub(crate) async fn create_panel(cx: &mut AsyncApp) -> Option<WindowHandle<PanelRoot>> {
     let options = cx.update(|cx| panel_window_options(panel_bounds(cx, Tab::Overlay)));
-    cx.open_window(options, |window, cx| {
+    let opened = cx.open_window(options, |window, cx| {
         window.set_window_title("Vuho");
         surface::apply_window_config(window);
         let overlay = cx.new(|cx| OverlayModel::new(window, cx));
@@ -259,9 +259,29 @@ pub(crate) async fn create_panel(cx: &mut AsyncApp) -> WindowHandle<PanelRoot> {
                 overlay,
             }
         })
-    })
-    .await
-    .expect("failed to create panel window")
+    });
+    panel_or_quit(opened.await, cx)
+}
+
+/// Settle a panel-window open: the handle, or `None` after logging why and
+/// asking GPUI to quit. Vuho is nothing without its one window, and the
+/// usual cause is benign — quit was requested (e.g. the tray's Quit, or
+/// ⌘⌥⇧Q) before GPUI ran the deferred open, so `open_window` answered
+/// "app is quitting"; quitting again is then a no-op. Any other failure
+/// (the platform could not create the window) ends the app the same way
+/// instead of panicking.
+fn panel_or_quit(
+    opened: gpui::Result<WindowHandle<PanelRoot>>,
+    cx: &mut AsyncApp,
+) -> Option<WindowHandle<PanelRoot>> {
+    match opened {
+        Ok(panel) => Some(panel),
+        Err(e) => {
+            log::error!("vuho: cannot open the panel window, quitting: {e:#}");
+            cx.update(|cx| cx.quit());
+            None
+        }
+    }
 }
 
 // ── Geometry (pure, unit-tested) ───────────────────────────────────────────

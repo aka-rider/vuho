@@ -1,6 +1,6 @@
 //! Demo mode: feeds synthetic `DictationEvent`s into the panel's overlay
-//! entity so `cargo run -p vuho-ui --features demo` previews the UI with no
-//! microphone or engine required. Split out of `main.rs` (WP10) — this
+//! entity so `cargo run -p vuho-ui --no-default-features --features demo`
+//! previews the UI with no microphone or engine required. Split out of `main.rs` (WP10) — this
 //! whole module is `#[cfg(feature = "demo")]`. The demo panel never leaves
 //! the Hud presentation (see `panel.rs`'s module doc comment), so this
 //! drives events into `panel`'s overlay entity exactly as the old

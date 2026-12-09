@@ -15,7 +15,7 @@ use vuho_settings::{HotkeySetting, SettingsStore};
 use super::permission::{missing_permissions, Access};
 use super::{actions, hotkey_presets, permissions, status_bar};
 use crate::app_state::UiCommand;
-use crate::app_status::{CompositeStatus, HotkeyState, StatusModel};
+use crate::app_status::{HotkeyState, StatusModel};
 use crate::panel::{self, PanelRoot};
 use crate::{event_loop, wiring, Started};
 
@@ -140,14 +140,15 @@ pub(crate) fn configured_trigger(settings: &SettingsStore) -> HotkeySetting {
 pub(crate) fn install_tray(
     cmd_tx: Sender<DictationCommand>,
     ui_tx: Sender<UiCommand>,
-    initial: &CompositeStatus,
+    initial: &StatusModel,
 ) {
-    status_bar::install(Some(cmd_tx), ui_tx, initial);
+    status_bar::install(Some(cmd_tx), ui_tx, &initial.composite());
 }
 
-/// Reflect `status` in the menu-bar item ([`status_bar::sync`]).
-pub(crate) fn sync_tray(status: &CompositeStatus) {
-    status_bar::sync(status);
+/// Reflect `status` in the menu-bar item ([`status_bar::sync`]): its
+/// composite state is all the macOS menu shows.
+pub(crate) fn sync_tray(status: &StatusModel) {
+    status_bar::sync(&status.composite());
 }
 
 /// Prepare the OS for dictation on the main thread, before the pipeline
@@ -248,12 +249,16 @@ fn start_hotkey(
     let preset = settings.get().hotkey;
     let config = hotkey_presets::to_hotkey_config(preset);
     log::info!("hotkey: starting with config {config:?}");
-    let new_hotkey_state = if hotkey.start(cmd_tx, config).is_err() {
-        log::warn!("hotkey: start failed — Accessibility not granted");
-        permissions::prompt_accessibility();
-        HotkeyState::Failed(preset)
-    } else {
-        HotkeyState::Active(preset)
+    let new_hotkey_state = match hotkey.start(cmd_tx, config) {
+        Ok(()) => HotkeyState::Active(preset),
+        Err(e) => {
+            log::warn!("hotkey: start failed ({e}) — Accessibility not granted?");
+            permissions::prompt_accessibility();
+            HotkeyState::Failed {
+                trigger: preset,
+                reason: e.to_string().into(),
+            }
+        }
     };
     status.update(cx, |model, cx| {
         model.hotkey = new_hotkey_state;
