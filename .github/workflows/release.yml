@@ -24,10 +24,10 @@ concurrency:
 permissions:
   contents: write
 
-# Vuho is Apple Silicon macOS only (CLAUDE.md) — Metal (via GPUI) is
-# required to build, so this can only run on a macOS runner. macos-15 is
-# the current GA arm64 runner image, matching ci.yml; macos-14 is
-# deprecated (GitHub's runner-images docs, checked 2026-07).
+# The macOS app can only be built on a macOS runner — Metal (via GPUI) is
+# required to build. macos-15 is the current GA arm64 runner image, matching
+# ci.yml; macos-14 is deprecated (GitHub's runner-images docs, checked
+# 2026-07). The Linux RPM is built by `linux-rpm`, which waits for this job.
 jobs:
   release:
     runs-on: macos-15
@@ -110,9 +110,9 @@ jobs:
           echo "Tag:           $GITHUB_REF_NAME"
           echo "Tag version:   $TAG_VERSION"
 
-          # Strict MAJOR.MINOR.PATCH, optionally with a -prerelease suffix.
-          # No leading zeros, no 2-component "0.9", no trailing junk.
-          if ! [[ "$TAG_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+          # The shape rule (MAJOR.MINOR.PATCH, optional -prerelease) lives in
+          # scripts/check-version.sh, shared with the Linux job and build-rpm.sh.
+          if ! ./scripts/check-version.sh "$TAG_VERSION"; then
             echo "::error::Tag '$GITHUB_REF_NAME' does not yield a MAJOR.MINOR.PATCH version (got '$TAG_VERSION'). Tag as e.g. v0.9.0."
             exit 1
           fi
@@ -279,3 +279,104 @@ jobs:
             echo "without the other."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::warning::HOMEBREW_TAP_TOKEN not set — run: gh workflow run release-vuho.yml --repo aka-rider/homebrew-tap -f vuho_version=v${VERSION}"
+
+  # The Fedora RPM. `needs: release` is deliberate, twice over: this job runs
+  # no fmt/clippy/test gates of its own, so it relies on the ones above passing
+  # before a tag turns into a package; and the macOS job creates the GitHub
+  # release, so uploading here after it cannot race that creation.
+  #
+  # Pre-release tags (v1.2.0-rc.1) are skipped: RPM's Version field cannot hold
+  # a "-", and build-rpm.sh refuses them.
+  linux-rpm:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:44
+    env:
+      RPM_REPO_TOKEN: ${{ secrets.RPM_REPO_TOKEN }}
+    steps:
+      # git before checkout: without it actions/checkout downloads a tarball
+      # instead of cloning, and build-rpm.sh needs a repository for
+      # `git archive`. gh is for the dispatch step below.
+      - name: Install git and gh
+        run: dnf -y install git gh
+
+      - uses: actions/checkout@v7
+
+      - name: Derive and verify VERSION
+        id: version
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          echo "Tag:           $GITHUB_REF_NAME"
+          echo "Tag version:   $TAG_VERSION"
+          ./scripts/check-version.sh "$TAG_VERSION"
+          echo "version=$TAG_VERSION" >> "$GITHUB_OUTPUT"
+
+      # Already inside fedora:44, so build-rpm.sh builds in place instead of
+      # starting podman. Network is allowed: ort downloads ONNX Runtime.
+      - name: Build RPM
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/build-rpm.sh "$VERSION"
+
+      # Only the main package: the glob does not match vuho-debuginfo-* or
+      # vuho-debugsource-*, which are not uploaded.
+      - name: Upload RPM to the release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: dist/vuho-${{ steps.version.outputs.version }}-1.*.x86_64.rpm
+          fail_on_unmatched_files: true
+
+      # Same hand-off as the Homebrew step above, to the dnf repository: it
+      # re-downloads the published RPM, signs it and republishes the repo
+      # metadata. Must run after the upload, since the repo fetches the asset
+      # by URL.
+      #
+      # Needs an `RPM_REPO_TOKEN` repo secret (a fine-grained PAT scoped to
+      # aka-rider/rpm with `contents: write`, which is what the dispatches
+      # endpoint requires). Absent, the step below is a documented no-op.
+      - name: Trigger rpm repo publish
+        if: ${{ env.RPM_REPO_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.RPM_REPO_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # An expired or under-scoped PAT is the expected way this breaks, and
+          # it breaks *after* the release is already published; say what is
+          # still fine and how to finish by hand (the endpoint 404s rather than
+          # 403s when under-scoped).
+          if ! gh api repos/aka-rider/rpm/dispatches \
+                 -f event_type=vuho-release \
+                 -f "client_payload[version]=${VERSION}"; then
+            echo "::error::Dispatch to aka-rider/rpm failed. The v${VERSION} release IS published; only the dnf repository is stale. Most likely RPM_REPO_TOKEN is expired or lacks 'contents: write' on the repo. Re-mint it, then run: gh workflow run release-vuho.yml --repo aka-rider/rpm -f version=${VERSION}"
+            exit 1
+          fi
+          echo "Dispatched vuho-release (version=${VERSION}) to aka-rider/rpm."
+          {
+            echo "### dnf repository"
+            echo ""
+            echo "Dispatched \`vuho-release\` (version \`${VERSION}\`) to aka-rider/rpm."
+            echo "Watch: https://github.com/aka-rider/rpm/actions/workflows/release-vuho.yml"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: dnf repository update — manual step required (no RPM_REPO_TOKEN configured)
+        if: ${{ env.RPM_REPO_TOKEN == '' }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          {
+            echo "### Manual dnf repository update required"
+            echo ""
+            echo "\`RPM_REPO_TOKEN\` is not configured on this repo, so aka-rider/rpm"
+            echo "was never told about this release. Publish it by hand:"
+            echo ""
+            echo "\`\`\`sh"
+            echo "gh workflow run release-vuho.yml --repo aka-rider/rpm -f version=${VERSION}"
+            echo "\`\`\`"
+            echo ""
+            echo "That workflow downloads the published RPM itself, signs it and"
+            echo "updates the repository metadata."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::RPM_REPO_TOKEN not set — run: gh workflow run release-vuho.yml --repo aka-rider/rpm -f version=${VERSION}"

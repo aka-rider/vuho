@@ -59,3 +59,9 @@
 - `crates/vuho-stt-engine/src/parakeet/models.rs` keeps a private `ENCODER_DIM` duplicate of `tdt::ENCODER_DIM`. One-line cleanup (use the shared constant); left because that file only compiles on macOS and the Linux author could not verify the change.
 - `CLAUDE.md` says the first unlocked `./scripts/fetch-model.sh <id>` prints `UNLOCKED` and exits non-zero, but the Linux run for the ONNX model exited 0. Pre-existing discrepancy between the docs and the script; verify on macOS which is right, then fix the script or the docs (CLAUDE.md now flags it as unverified).
 - ONNX int8 jfk×3 loses punctuation on the third repetition and capitalizes one seam as "Ask" (a window-tail artifact of the int8 decode); content is correct. Not investigated whether it is the model or the seam merge.
+- **Linux packaging follow-ups** (`packaging/rpm/vuho.spec`):
+  - COPR: its builds are offline, so the spec would need `cargo vendor` (vendored sources in `Source1`) and Fedora's `onnxruntime-devel` 1.22.2 linked through `ORT_LIB_LOCATION` instead of `ort`'s `download-binaries`. Today's `%build` needs network.
+  - aarch64 RPMs: the spec is `ExclusiveArch: x86_64`; nothing built or ran on aarch64 Fedora, and the repo layout and `release-vuho.yml` only know `fedora/44/x86_64`.
+  - `License:` is the workspace's `MIT` only; the binary statically links Rust dependencies under other licences. Aggregate them (e.g. with `cargo about`) into the tag and a shipped notices file.
+  - Pre-release tags (`v1.2.0-rc.1`) skip the RPM job: RPM's `Version` needs `~` instead of `-`, which would also change the asset name `release-vuho.yml` downloads.
+  - Spec build requirements are researched from the gpui-pre 0.3.16 dependency tree, not from a real build: `pkgconfig(wayland-client)` is a guess (the library is dlopen'd), and `libxkbcommon-devel`/`vulkan-loader-devel` were left out. Correct the list the first time `vuho-ui` builds on Fedora.
