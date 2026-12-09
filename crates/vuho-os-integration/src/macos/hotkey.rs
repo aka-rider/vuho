@@ -27,7 +27,7 @@ use objc2_core_graphics::{
 };
 use vuho_domain::DictationCommand;
 
-use crate::sys;
+use super::sys;
 
 /// Heap-allocated context for the event tap callback.
 ///

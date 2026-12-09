@@ -506,11 +506,14 @@ impl DictationPipeline {
 pub(crate) fn injection_outcome(result: Result<(), OsError>) -> InjectionOutcome {
     match result {
         Ok(()) => InjectionOutcome::Inserted,
+        #[cfg(target_os = "macos")]
         Err(OsError::SecureInputActive) => InjectionOutcome::ClipboardOnly {
             reason: "Secure input active — copied to clipboard, paste manually".into(),
         },
-        Err(OsError::InjectionFailed) => InjectionOutcome::ClipboardOnly {
-            reason: "Paste keystroke failed — copied to clipboard, paste manually".into(),
+        Err(OsError::InjectionFailed(cause)) => InjectionOutcome::ClipboardOnly {
+            reason: format!(
+                "Paste keystroke failed ({cause}) — copied to clipboard, paste manually"
+            ),
         },
         Err(e) => InjectionOutcome::Failed {
             reason: e.to_string(),
@@ -1268,6 +1271,43 @@ mod tests {
             received.lock().unwrap().is_empty(),
             "the injector must not be called for a blank transcript"
         );
+    }
+
+    /// A paste keystroke that fails after the text reached the clipboard
+    /// (on Linux: `wtype` missing or refused) is still a completed
+    /// transcription: `ClipboardOnly`, naming the cause so the user can fix it.
+    #[test]
+    fn a_failed_paste_keystroke_completes_clipboard_only_and_names_the_cause() {
+        let (_command_tx, command_rx) = crossbeam_channel::unbounded();
+        let (event_tx, event_rx) = crossbeam_channel::unbounded();
+        let injector: Injector =
+            Arc::new(|_: &str| Err(OsError::InjectionFailed("cannot run wtype".into())));
+        let mut pipeline = DictationPipeline::new(
+            command_rx,
+            event_tx,
+            Box::new(FakeEngine::new("hello", "en")),
+            test_settings(),
+            no_language,
+            injector,
+        );
+
+        assert_eq!(
+            pipeline.dispatch(DictationCommand::Start),
+            Action::SessionStarted
+        );
+        assert_eq!(
+            pipeline.dispatch(DictationCommand::Stop),
+            Action::SessionEnded
+        );
+
+        let injection = event_rx.try_iter().find_map(|event| match event {
+            DictationEvent::SessionCompleted { injection, .. } => Some(injection),
+            _ => None,
+        });
+        let Some(InjectionOutcome::ClipboardOnly { reason }) = injection else {
+            panic!("expected ClipboardOnly, got {injection:?}");
+        };
+        assert!(reason.contains("cannot run wtype"), "{reason}");
     }
 
     /// Property-style: drive the pipeline through many seeded-random

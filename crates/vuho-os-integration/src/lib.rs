@@ -1,84 +1,50 @@
-//! macOS OS integration: clipboard, text injection, language detection, hotkeys.
+//! OS integration: paste into the focused app, keyboard-language detection,
+//! and the trigger that starts/stops dictation.
 //!
-//! Native macOS APIs via the `objc2` family (`NSPasteboard`, `CGEvent`, TIS,
-//! Security.framework). No Swift FFI, no `arboard` dependency.
+//! One compile-time fork (ADR-024): the `language` module's mapping and cache and
+//! [`OsError`] are shared; everything that talks to the OS lives in the
+//! `macos` module (`NSPasteboard`, `CGEvent`, TIS, `CGEventTap`,
+//! Accessibility/Input Monitoring) or the `linux` module (wl-clipboard-rs +
+//! `wtype`, Sway IPC, the `vuho --toggle` socket). Neither OS has stubs for
+//! the other's items.
 
-// ── Submodules (sys must come first — other modules depend on it) ─────────
-
-mod clipboard;
-mod hotkey;
-mod inject;
 mod language;
-mod sys;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
-// ── Re-exports ────────────────────────────────────────────────────────────
-
-pub use clipboard::copy_to_clipboard;
-pub use hotkey::{HotkeyConfig, HotkeyListener};
-pub use inject::inject_text;
-pub use language::{
-    cached_input_language, install_language_watcher, map_bcp47_to_whisper, mapped_languages,
-    LanguageDetector,
+pub use language::{cached_input_language, map_bcp47_to_whisper, mapped_languages};
+#[cfg(target_os = "linux")]
+pub use linux::{
+    inject_text, install_language_watcher, send_toggle, toggle_socket_dir, ToggleInstance,
+    ToggleServer,
 };
-
-/// Trigger the native macOS Accessibility permission prompt and add this process
-/// to the Accessibility list (ADR-012). Returns whether access is currently
-/// granted. The process must be **relaunched** after granting before the
-/// `CapsLock` hotkey's event tap can bind.
-#[must_use]
-pub fn prompt_accessibility_trust() -> bool {
-    sys::prompt_accessibility_trust()
-}
-
-/// Query whether the current process has Accessibility permission, without
-/// prompting (ADR-016 preflight permission gate).
-#[must_use]
-pub fn accessibility_trusted() -> bool {
-    sys::is_accessibility_trusted()
-}
-
-/// Query whether the current process has Input Monitoring permission,
-/// without prompting (ADR-016 preflight permission gate).
-#[must_use]
-pub fn input_monitoring_trusted() -> bool {
-    sys::is_input_monitoring_trusted()
-}
-
-/// The tri-state result of an Input Monitoring access check — re-exported so
-/// callers outside this crate (the permission gate) can distinguish "never
-/// asked" (promptable) from an explicit denial, which
-/// [`input_monitoring_trusted`]'s collapsed bool cannot express.
-pub use sys::InputMonitoringAccess;
-
-/// Query the current process's Input Monitoring access as the tri-state
-/// `IOHIDCheckAccess` actually reports it, without prompting (ADR-016
-/// preflight permission gate's denied-state handling).
-#[must_use]
-pub fn input_monitoring_access() -> InputMonitoringAccess {
-    sys::input_monitoring_access()
-}
-
-/// Trigger the native Input Monitoring permission prompt. Fire-and-forget —
-/// does not wait for the user's answer (ADR-016 preflight permission gate).
-pub fn request_input_monitoring_access() {
-    sys::request_input_monitoring_access();
-}
-
-// ── Error type ────────────────────────────────────────────────────────────
+#[cfg(target_os = "macos")]
+pub use macos::{
+    accessibility_trusted, inject_text, input_monitoring_access, input_monitoring_trusted,
+    install_language_watcher, prompt_accessibility_trust, request_input_monitoring_access,
+    HotkeyConfig, HotkeyListener, InputMonitoringAccess, LanguageDetector,
+};
 
 /// Error type for OS integration operations.
 #[derive(thiserror::Error, Debug)]
 pub enum OsError {
-    /// Writing to the system clipboard (`NSPasteboard`) failed.
-    #[error("clipboard write failed")]
-    ClipboardWrite,
-    /// Synthesizing the ⌘V keystroke via `CGEvent` failed.
-    #[error("text injection failed")]
-    InjectionFailed,
+    /// Writing to the system clipboard failed; carries the OS's reason.
+    #[error("clipboard write failed: {0}")]
+    ClipboardWrite(String),
+    /// Synthesizing the paste keystroke failed (`CGEvent` on macOS; on
+    /// Linux, reading the focused window over Sway IPC or running `wtype`);
+    /// the text is already on the clipboard. Carries the reason (for
+    /// `wtype`, its exit status and stderr).
+    #[error("text injection failed: {0}")]
+    InjectionFailed(String),
     /// Reading the active TIS keyboard input source failed.
+    #[cfg(target_os = "macos")]
     #[error("language detection failed")]
     LanguageDetection,
     /// Creating or enabling the global hotkey `CGEventTap` failed.
+    #[cfg(target_os = "macos")]
     #[error("hotkey registration failed")]
     Hotkey,
     /// [`HotkeyListener::start`] was called on a listener that is already
@@ -86,47 +52,39 @@ pub enum OsError {
     /// `start()` would leak the first tap thread unstoppably (its
     /// `stopped` handle would be overwritten, so `stop()` could never
     /// signal it again).
+    #[cfg(target_os = "macos")]
     #[error("hotkey listener is already running; call stop() first")]
     HotkeyAlreadyRunning,
     /// macOS Secure Input was active, so the ⌘V keystroke could not be
     /// delivered — the text is still on the clipboard for a manual paste.
+    #[cfg(target_os = "macos")]
     #[error("secure input active; text left on clipboard")]
     SecureInputActive,
-}
-
-// ── Tests ─────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn language_detector_returns_valid_code() {
-        // TIS is main-thread-only (uncatchable SIGTRAP off-main — this test
-        // used to abort the whole release-mode test binary). Test threads are
-        // never the main thread, so exercise the marker-gated path only when
-        // a marker exists; otherwise this verifies the compile-time contract.
-        let Some(mtm) = objc2::MainThreadMarker::new() else {
-            eprintln!("skipping: not on the main thread (TIS is main-thread-only)");
-            return;
-        };
-        if let Ok(lang) = LanguageDetector::current_input_language(mtm) {
-            assert_eq!(lang.len(), 2);
-        }
-    }
-
-    #[test]
-    fn clipboard_copy_smoke() {
-        // May fail in headless/env without display, so just ensure it doesn't panic.
-        let _ = copy_to_clipboard("test");
-    }
-
-    #[test]
-    fn hotkey_listener_starts_and_stops() {
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        let mut listener = HotkeyListener::new();
-        // May fail if Accessibility is not granted (CI).
-        let _ = listener.start(&tx, HotkeyConfig::default());
-        listener.stop();
-    }
+    /// `$XDG_RUNTIME_DIR` is unset, empty or not absolute, so there is no
+    /// per-user directory for the toggle socket.
+    #[cfg(target_os = "linux")]
+    #[error("XDG_RUNTIME_DIR is unset, empty or not an absolute path")]
+    RuntimeDirUnset,
+    /// Another Vuho instance holds the single-instance lock.
+    #[cfg(target_os = "linux")]
+    #[error("another Vuho instance is already running (lock held on {0})")]
+    AlreadyRunning(std::path::PathBuf),
+    /// `vuho --toggle` found no running instance to deliver the toggle to.
+    #[cfg(target_os = "linux")]
+    #[error("no running Vuho instance is listening on {0}")]
+    NotRunning(std::path::PathBuf),
+    /// The running instance answered the toggle request with an error.
+    #[cfg(target_os = "linux")]
+    #[error("the running Vuho instance rejected the request: {0}")]
+    ToggleRejected(String),
+    /// An I/O operation on the toggle socket or its lock file failed.
+    #[cfg(target_os = "linux")]
+    #[error("toggle socket: {context}: {source}")]
+    ToggleIo {
+        /// What was being done, including the path involved.
+        context: String,
+        /// The underlying I/O error.
+        #[source]
+        source: std::io::Error,
+    },
 }

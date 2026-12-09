@@ -14,7 +14,7 @@ use objc2_foundation::NSString;
 /// # Errors
 ///
 /// Returns `OsError::ClipboardWrite` if `setString_forType` fails.
-pub fn copy_to_clipboard(text: &str) -> Result<(), crate::OsError> {
+pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), crate::OsError> {
     let pb = NSPasteboard::generalPasteboard();
     pb.clearContents();
     let ns_text = NSString::from_str(text);
@@ -28,7 +28,9 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), crate::OsError> {
     if success {
         Ok(())
     } else {
-        Err(crate::OsError::ClipboardWrite)
+        Err(crate::OsError::ClipboardWrite(
+            "NSPasteboard setString:forType: returned NO".into(),
+        ))
     }
 }
 
