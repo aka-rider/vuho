@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vuho
+GenericName=Speech-to-text dictation
+Comment=Private, on-device dictation into the focused window
+Exec=vuho
+Icon=vuho
+Terminal=false
+NoDisplay=false
+Categories=Utility;Accessibility;
+Keywords=dictation;speech;voice;transcription;

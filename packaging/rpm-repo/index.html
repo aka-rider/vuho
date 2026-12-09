@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vuho RPM repository</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 16px}pre{background:#f2f2f2;padding:.75rem;overflow-x:auto}@media(prefers-color-scheme:dark){body{background:#16161a;color:#e8e8ea}pre{background:#24242b}}</style>
+</head>
+<body>
+<h1>Vuho RPM repository</h1>
+<p>Signed packages of <a href="https://github.com/aka-rider/vuho">Vuho</a>, private on-device dictation, for Fedora 44 on x86_64.</p>
+<pre>sudo dnf config-manager addrepo --from-repofile=https://aka-rider.github.io/rpm/vuho.repo
+sudo dnf install vuho</pre>
+<p>Packages and repository metadata are GPG-signed; dnf checks both against
+<a href="RPM-GPG-KEY-vuho">RPM-GPG-KEY-vuho</a> on first install.</p>
+</body>
+</html>

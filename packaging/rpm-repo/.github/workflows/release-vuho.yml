@@ -1,0 +1,123 @@
+name: Publish vuho
+
+# Triggered by aka-rider/vuho's release.yml (repository_dispatch) right after it
+# uploaded the RPM, or by hand:
+#   gh workflow run release-vuho.yml --repo aka-rider/rpm -f version=1.1.0
+on:
+  repository_dispatch:
+    types: [vuho-release]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "vuho version without the leading v, e.g. 1.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+# Every run commits to main; two at once would race on the push (and on
+# repodata/). Queue instead of cancelling: a half-finished run has not pushed.
+concurrency:
+  group: publish-vuho
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:44
+    env:
+      # Untrusted until the shape check below; used only through "$VERSION".
+      VERSION: ${{ github.event.client_payload.version || inputs.version }}
+      RPM_GPG_PRIVATE_KEY: ${{ secrets.RPM_GPG_PRIVATE_KEY }}
+      RPM_GPG_PASSPHRASE: ${{ secrets.RPM_GPG_PASSPHRASE }}
+    steps:
+      # git before checkout so the job gets a real clone it can commit to.
+      - name: Install tools
+        run: dnf -y install git rpm-sign createrepo_c gnupg2 curl
+
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+
+      # Same shape rule as aka-rider/vuho's scripts/check-version.sh (a copy,
+      # since the two live in different repositories). Also keeps a payload
+      # from smuggling anything into the URL and paths below.
+      - name: Verify VERSION
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::'$VERSION' is not MAJOR.MINOR.PATCH (pre-releases are not packaged)."
+            exit 1
+          fi
+
+      # The RPM is fetched from the published GitHub release, not handed over
+      # by the build job, so exactly what vuho users can download is what gets
+      # signed and served.
+      - name: Download RPM
+        run: |
+          set -euo pipefail
+          RPM="vuho-${VERSION}-1.fc44.x86_64.rpm"
+          mkdir -p fedora/44/x86_64
+          curl -fL --retry 3 -o "fedora/44/x86_64/$RPM" \
+            "https://github.com/aka-rider/vuho/releases/download/v${VERSION}/${RPM}"
+
+      # Everything that touches the private key happens in this one step, in a
+      # throwaway GNUPGHOME and a passphrase file that is removed on exit. The
+      # public key checked at the end is the committed RPM-GPG-KEY-vuho, i.e.
+      # what users import, not one derived from the signing key here: a
+      # mismatch between the two fails the job instead of shipping an
+      # unverifiable repository.
+      - name: Sign, build metadata, verify
+        run: |
+          set -euo pipefail
+          umask 077
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          export GNUPGHOME="$WORK/gnupg"
+          mkdir "$GNUPGHOME"
+          PASSFILE="$WORK/passphrase"
+          printf '%s' "$RPM_GPG_PASSPHRASE" > "$PASSFILE"
+          GPG_LOOPBACK=(--pinentry-mode loopback --passphrase-file "$PASSFILE")
+
+          printf '%s\n' "$RPM_GPG_PRIVATE_KEY" | gpg --batch --import
+          FPR="$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ {print $10; exit}')"
+          if [[ -z "$FPR" ]]; then
+            echo "::error::RPM_GPG_PRIVATE_KEY contains no secret key."
+            exit 1
+          fi
+          echo "Signing with key $FPR"
+
+          RPM="fedora/44/x86_64/vuho-${VERSION}-1.fc44.x86_64.rpm"
+          rpmsign --addsign "$RPM" \
+            --define "_gpg_path $GNUPGHOME" \
+            --define "_gpg_name $FPR" \
+            --define "_gpg_sign_cmd_extra_args ${GPG_LOOPBACK[*]}"
+
+          # --update keeps the metadata of RPMs already in the repo, so older
+          # versions stay installable.
+          createrepo_c --update fedora/44/x86_64
+          gpg --batch --yes "${GPG_LOOPBACK[@]}" --local-user "$FPR" \
+            --detach-sign --armor fedora/44/x86_64/repodata/repomd.xml
+
+          # Verify as a user would: the committed public key, a fresh keyring
+          # and a fresh rpmdb, nothing from the signing setup.
+          VERIFY_GNUPGHOME="$WORK/verify-gnupg"
+          mkdir "$VERIFY_GNUPGHOME"
+          GNUPGHOME="$VERIFY_GNUPGHOME" gpg --batch --import RPM-GPG-KEY-vuho
+          GNUPGHOME="$VERIFY_GNUPGHOME" gpg --batch --verify \
+            fedora/44/x86_64/repodata/repomd.xml.asc fedora/44/x86_64/repodata/repomd.xml
+          RPMDB="$WORK/rpmdb"
+          mkdir "$RPMDB"
+          rpm --dbpath "$RPMDB" --import RPM-GPG-KEY-vuho
+          rpm --dbpath "$RPMDB" -K "$RPM" | tee "$WORK/rpm-K.txt"
+          grep -q 'signatures OK' "$WORK/rpm-K.txt"
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add fedora
+          git commit -m "vuho ${VERSION}"
+          git push origin HEAD:main
