@@ -169,7 +169,7 @@ fn follow(languages: &LayoutLanguages, layout: Option<&str>) {
 /// alone would follow the power button. Rule 3 still does when every
 /// keyboard has a single layout and they differ.
 ///
-/// Virtual keyboards — `wtype` creates one for every paste — carry their
+/// Virtual keyboards — `inject_text` creates one for every paste — carry their
 /// own throwaway keymap and are never followed.
 fn followed_layout<'a>(inputs: &'a [Input], switched: Option<&str>) -> Option<&'a str> {
     let keyboards = inputs.iter().filter(|input| is_physical_keyboard(input));
@@ -195,7 +195,7 @@ mod tests {
     use super::*;
 
     /// Inputs as Sway's `get_inputs` reports them on a laptop whose
-    /// physical keyboards are preceded by a `wtype` virtual keyboard and a
+    /// physical keyboards are preceded by a paste's virtual keyboard and a
     /// pointer.
     fn inputs(json: &str) -> Vec<Input> {
         serde_json::from_str(json).expect("valid get_inputs JSON")

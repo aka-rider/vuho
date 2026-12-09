@@ -1825,6 +1825,13 @@ of through `voice_activity_detector`.
 >   (no tokio), `assume_sni_available(true)`; the same menu as macOS; freedesktop icon names for
 >   the shared `TrayIcon` mapping.
 >
+> - **Paste chord in process.** The chord is tapped on a `zwp_virtual_keyboard_v1` Vuho creates
+>   per paste (`wayland-client` + `wayland-protocols-misc`), not by spawning `wtype`: no extra
+>   package, and no `/dev/uinput`, which target machines may lock. It uploads a static,
+>   self-contained three-key XKB keymap, so `v` is `v` on any layout. Every wait has a 2 s deadline.
+> - **Session start.** A systemd user unit (`packaging/linux/vuho.service`, `WantedBy=graphical-session.target`)
+>   starts Vuho, not a Sway `exec`; the user enables it once.
+>
 > CI's `linux` job moved to a `fedora:44` container (rustup honouring `rust-toolchain.toml`) and
 > covers `vuho-os-integration`, `vuho-dictation` and `vuho-ui`, including the demo build. Not yet
 > run on a live compositor; `TODO.md` lists what is unverified.
