@@ -17,14 +17,14 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSApplication, NSWorkspace};
 use objc2_foundation::{NSString, NSURL};
 
-use crate::main_queue;
+use super::main_queue;
 
 /// `NSModalResponse` for the first (default) alert button.
 const NS_ALERT_FIRST_BUTTON: isize = 1000;
 
 /// System Settings deep-link anchors (ADR-016) — the one place every
 /// permission's settings-pane URL lives (CONSTITUTION rule 26). `pub(crate)`
-/// so `readiness.rs`'s `Permission::settings_url` (in turn rendered by
+/// so `permission.rs`'s `Permission::settings_url` (in turn rendered by
 /// `settings_tab.rs`'s denied-state "Open System Settings" button) reuses
 /// these instead of duplicating URL strings.
 pub(crate) const MICROPHONE_SETTINGS_URL: &str =
@@ -32,7 +32,7 @@ pub(crate) const MICROPHONE_SETTINGS_URL: &str =
 
 /// Confirmed via `AXIsProcessTrustedWithOptions`'s own dialog and widely
 /// documented `x-apple.systempreferences` anchor conventions. Only consumed
-/// via `readiness.rs`'s `Permission::settings_url` — cfg-gated so it isn't
+/// via `permission.rs`'s `Permission::settings_url` — cfg-gated so it isn't
 /// dead code under `--features demo`, which never builds that module.
 #[cfg(not(feature = "demo"))]
 pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
@@ -45,7 +45,7 @@ pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str =
 /// verified against public macOS deep-link references, not driven
 /// end-to-end on this development machine; re-confirm by clicking through
 /// once a permission is actually in the Denied state). Only consumed via
-/// `readiness.rs`'s `Permission::settings_url` — cfg-gated for the same
+/// `permission.rs`'s `Permission::settings_url` — cfg-gated for the same
 /// reason as `ACCESSIBILITY_SETTINGS_URL` above.
 #[cfg(not(feature = "demo"))]
 pub(crate) const INPUT_MONITORING_SETTINGS_URL: &str =

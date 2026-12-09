@@ -95,6 +95,10 @@ tempfile = "3"
 wl-clipboard-rs = "0.9"
 swayipc = "4"
 roxmltree = "0.21"
+# Linux tray (ADR-024): a StatusNotifierItem over D-Bus. `blocking` runs the
+# service on its own thread; `async-io` (not the default `tokio`) is the
+# runtime zbus already runs on in this tree, so no second async runtime.
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
 
 [workspace.lints.clippy]
 all = { level = "warn" }

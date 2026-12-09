@@ -48,23 +48,31 @@ jobs:
       - name: cargo test --workspace
         run: cargo test --workspace
 
+  # Fedora 44, the same environment the RPM is packaged in (ADR-024): one
+  # list of system packages for CI, packaging and the target machines.
+  # Toolchain from rustup, which installs exactly the rust-toolchain.toml pin.
   linux:
     runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:44
     env:
-      LINUX_CRATES: -p vuho-domain -p vuho-postprocess -p vuho-model-paths -p vuho-settings -p vuho-model-fetch -p vuho-audio -p vuho-stt-engine -p test-stt-ffi -p vuho-os-integration -p vuho-dictation
-      APT_PACKAGES: pkg-config libssl-dev libasound2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev libvulkan1 mesa-vulkan-drivers clang cmake
+      LINUX_CRATES: -p vuho-domain -p vuho-postprocess -p vuho-model-paths -p vuho-settings -p vuho-model-fetch -p vuho-audio -p vuho-stt-engine -p test-stt-ffi -p vuho-os-integration -p vuho-dictation -p vuho-ui
+      # gcc-c++: libstdc++ for ONNX Runtime; openssl-devel: ort-sys's build
+      # script downloads the runtime over native-tls; fontconfig/freetype:
+      # gpui's font-kit; clang/cmake: aws-lc-sys. Wayland, EGL and Vulkan are
+      # loaded at runtime (dlopen), so their -devel packages only serve the
+      # build scripts' pkg-config probes.
+      DNF_PACKAGES: git tar gzip zstd gcc gcc-c++ pkgconf-pkg-config alsa-lib-devel openssl-devel wayland-devel libxkbcommon-devel fontconfig-devel freetype-devel vulkan-loader-devel clang cmake
     steps:
+      - name: Install system packages
+        run: dnf install -y $DNF_PACKAGES
+
       - uses: actions/checkout@v7
 
-      - name: Install system packages
+      - name: Install Rust (rustup, toolchain from rust-toolchain.toml)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y $APT_PACKAGES
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
 
       - name: Cache cargo registry + build artifacts
         uses: actions/cache@v6
@@ -73,9 +81,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: fedora44-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            fedora44-cargo-
 
       - name: cargo fmt --check
         run: cargo fmt --check
@@ -83,5 +91,13 @@ jobs:
       - name: Clippy (Linux-ready crates, deny warnings)
         run: cargo clippy ${{ env.LINUX_CRATES }} --all-targets -- -D warnings
 
+      # The demo build compiles a different `#[cfg]` surface of vuho-ui
+      # (CLAUDE.md), so it is linted and tested on its own.
+      - name: Clippy (vuho-ui demo build, deny warnings)
+        run: cargo clippy -p vuho-ui --all-targets --features demo -- -D warnings
+
       - name: Test (Linux-ready crates)
         run: cargo test ${{ env.LINUX_CRATES }}
+
+      - name: Test (vuho-ui demo build)
+        run: cargo test -p vuho-ui --features demo

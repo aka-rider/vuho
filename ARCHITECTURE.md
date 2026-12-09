@@ -1800,6 +1800,32 @@ keyboard-layout detection through Sway IPC; a `ksni` tray; Canary and voz on Lin
 assets today); GNOME; an `evdev` CapsLock trigger; a Silero VAD that calls `ort` directly instead
 of through `voice_activity_detector`.
 
+> **Amended — the Linux UI exists (WP4).** `vuho-ui` builds on Linux, on `gpui-pre =0.3.16`
+> (a crates.io snapshot of Zed's gpui with `WindowKind::LayerShell`). Its fork is `src/macos/` /
+> `src/linux/`, imported as `platform`, plus `settings_tab/{macos,linux}.rs`; both export one seam:
+> the panel surface, the tray, the dictation trigger, the permission set, the entry point.
+> - **Panel.** An `Overlay`-layer layer-shell surface, namespace `vuho`, anchored to the bottom
+>   edge (the compositor centers it) with the same 120 px margin as macOS, no exclusive zone, and
+>   `KeyboardInteractivity::None` — it never takes focus, so the paste lands in the focused app.
+>   A tab switch calls `Window::resize`, which gpui turns into `set_size`; a bottom-anchored
+>   surface grows upward, which is ADR-021's invariant. A layer surface cannot be ordered out
+>   and gpui ignores `show: false` on Wayland, so *hidden* is "paints nothing + empty input
+>   region"; closing and reopening the window instead would invalidate every `WindowHandle`.
+> - **Trigger.** `vuho --toggle` is parsed before GPUI starts and exits (1 if no instance
+>   answers); a plain `vuho` claims the single-instance lock before any window opens (a second
+>   launch exits 1); the claimed socket starts serving once `wire_production` returns the command
+>   sender. The Settings tab shows the `exec vuho --toggle` binding hint instead of presets.
+> - **No key bindings, no permissions.** With no keyboard interactivity GPUI key bindings could
+>   never fire, so Linux registers none; Linux's `Permission`/`Access` are empty enums, so the
+>   permission gate, rows and poll are inert by type, not by a flag.
+> - **Tray.** `ksni` 0.3.8 with the `blocking` API on the `async-io` runtime zbus already uses
+>   (no tokio), `assume_sni_available(true)`; the same menu as macOS; freedesktop icon names for
+>   the shared `TrayIcon` mapping.
+>
+> CI's `linux` job moved to a `fedora:44` container (rustup honouring `rust-toolchain.toml`) and
+> covers `vuho-os-integration`, `vuho-dictation` and `vuho-ui`, including the demo build. Not yet
+> run on a live compositor; `TODO.md` lists what is unverified.
+
 **Rejected alternatives:** GTK for the UI — Sway/Wayland first, and GPUI is already the UI. Stubs for
 the other OS's types — they let code compile that cannot work, which CONSTITUTION's fail-early
 rule forbids. Making the OS fork a trait (ADR-004) — platform variation is fixed at build time, so
@@ -1855,7 +1881,7 @@ added, ADR-020; no Swift package, ADR-014):**
   fully verifies it → writes the sidecar **inside** `<dir>.partial`, only once verification has
   passed → atomically renames `<dir>.partial` to `<dir>`, promoting the verified bytes and their
   sidecar together). Depends on `vuho-model-paths` and `vuho-domain`.
-- `vuho-ui` — *(macOS only until ADR-024's deferred Linux UI lands)* GPUI: a single non-activating, always-mouse-interactive panel (`panel::PanelRoot`,
+- `vuho-ui` — *(macOS and, since ADR-024's WP4 amendment, Linux: layer-shell panel, `ksni` tray, `vuho --toggle`)* GPUI: a single non-activating, always-mouse-interactive panel (`panel::PanelRoot`,
   ADR-021) painted one way — a tabbed Overlay/Settings window whose height follows the active tab;
   the Settings tab holds the mic + hotkey-preset dropdowns, save-on-change, live hotkey rebind, and
   the ADR-016/ADR-020 permission + model provisioning rows; produces the `vuho` binary. Status-bar

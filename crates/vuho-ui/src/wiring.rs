@@ -1,17 +1,17 @@
-//! Production wiring: session + command bridge + hotkey + menu bar + drain.
-//! Split out of `main.rs` (WP10) — everything here is
+//! Production wiring: session + command bridge + provisioning + tray +
+//! drain. Split out of `main.rs` (WP10) — everything here is
 //! `#[cfg(not(feature = "demo"))]`, mirroring the module it came from.
 //!
-//! WP6 (ARCHITECTURE.md ADR-021): `main.rs` now owns creating the settings
+//! WP6 (ARCHITECTURE.md ADR-021): `main.rs` owns creating the settings
 //! store, the `StatusModel`/`SettingsTab` entities, and the panel itself
-//! (all needed before `wire_production` runs, to decide whether the
+//! (all needed before `wire_production` runs, to decide whether the macOS
 //! permissions/relaunch-blocked path short-circuits it entirely) — this
 //! module receives them already built and wires the rest: the dictation
-//! session, the provisioning state machine, the hotkey listener, and the
-//! status-bar item.
+//! session, the provisioning state machine, and the tray. The dictation
+//! trigger is the OS's (`platform`'s `run_with_panel`: the macOS hotkey,
+//! the Linux `vuho --toggle` socket), fed by the command sender
+//! [`wire_production`] returns.
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -23,11 +23,10 @@ use vuho_model_paths::Os;
 use vuho_settings::SettingsStore;
 
 use crate::app_state::UiCommand;
-use crate::app_status::{HotkeyState, StatusModel};
+use crate::app_status::StatusModel;
 use crate::event_loop::{spawn_event_drain, spawn_ui_drain};
 use crate::panel::PanelRoot;
-use crate::settings_tab::SettingsTab;
-use crate::{hotkey_presets, permissions, status_bar};
+use crate::platform;
 
 // ── Provisioning state machine (ADR-020) ───────────────────────────────────
 
@@ -186,26 +185,19 @@ enum DownloadOutcome {
     Failed(String),
 }
 
-/// Wire the real pipeline: session + command bridge + hotkey + menu bar +
-/// drain, around the panel/settings/status entities `main.rs` already
-/// built.
+/// Wire the real pipeline: session + command bridge + tray + drains, around
+/// the panel/status entities `main.rs` already built. Returns the
+/// `DictationCommand` sender the OS's dictation trigger feeds (the tray
+/// already holds a clone).
 ///
 /// Kept short (CONSTITUTION rule 28) by delegating channel setup to
-/// [`open_dictation_channels`] and hotkey startup to [`start_hotkey`].
+/// [`open_dictation_channels`].
 ///
 /// No `provision_tx` parameter: unlike the old `VuhoState`-global design,
 /// `main.rs` hands the Download/Retry button's sender directly to
-/// [`SettingsTab::new`] when it builds `settings_tab`, so this function has
+/// `SettingsTab::new` when it builds the settings tab, so this function has
 /// no need to see it — only `provision_rx`, which the provisioning thread
 /// owns.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each parameter is a distinct piece main.rs already built and must hand off \
-              exactly once — the panel handle, the settings store, three channel halves, and \
-              two shared entities. Bundling them into a struct would just move the same eight \
-              fields into a second place, one call site, without reducing what this function \
-              actually needs to wire up"
-)]
 pub(crate) fn wire_production(
     panel: WindowHandle<PanelRoot>,
     settings: &Arc<SettingsStore>,
@@ -213,21 +205,17 @@ pub(crate) fn wire_production(
     ui_rx: Receiver<UiCommand>,
     provision_rx: Receiver<ProvisionCommand>,
     status: Entity<StatusModel>,
-    settings_tab: &Entity<SettingsTab>,
     cx: &mut App,
-) {
+) -> Sender<DictationCommand> {
     let (event_tx, event_rx, cmd_tx, cmd_rx) = open_dictation_channels();
     // Clone before moving `event_tx` into the bridge below, or dropping it
     // at the end of this function kills the pipeline thread.
     let event_tx_bridge = event_tx.clone();
 
-    // The sole `install` call reaching production (the other, `main.rs`'s
-    // gate path, always `return`s first); paints the tray itself (F21).
-    status_bar::install(
-        Some(cmd_tx.clone()),
-        ui_tx.clone(),
-        &status.read(cx).composite(),
-    );
+    // The sole tray install reaching production (the other, the macOS
+    // gate path, never wires production at all); paints the tray itself
+    // (F21).
+    platform::install_tray(cmd_tx.clone(), ui_tx.clone(), &status.read(cx).composite());
 
     spawn_warmup_and_bridge(
         cmd_rx,
@@ -238,21 +226,18 @@ pub(crate) fn wire_production(
         settings.clone(),
     );
 
-    let hotkey = start_hotkey(&cmd_tx, settings, &status, cx);
-    settings_tab.update(cx, |tab, _cx| {
-        tab.connect_hotkey(Rc::new(RefCell::new(hotkey)), cmd_tx);
-    });
-
     spawn_event_drain(panel, event_rx, status.clone(), cx);
     spawn_ui_drain(panel, ui_rx, status, cx);
+    cmd_tx
 }
 
 /// Open the two channel pairs [`wire_production`]'s pipeline runs on — a
 /// `DictationEvent` channel (the pipeline's own progress feed) and a
-/// `DictationCommand` channel (hotkey/menu → pipeline) — install the TIS
-/// keyboard-language watcher, and fire the proactive microphone-permission
-/// prompt on the freshly opened event channel. Split out of
-/// [`wire_production`] (CONSTITUTION rule 28).
+/// `DictationCommand` channel (trigger/tray → pipeline) — and let the OS
+/// prepare for dictation on the freshly opened event channel
+/// (`platform::prepare_dictation`: the keyboard-language watcher, plus the
+/// macOS microphone prompt). Split out of [`wire_production`]
+/// (CONSTITUTION rule 28).
 ///
 /// Returns `(event_tx, event_rx, cmd_tx, cmd_rx)`.
 fn open_dictation_channels() -> (
@@ -261,86 +246,10 @@ fn open_dictation_channels() -> (
     Sender<DictationCommand>,
     Receiver<DictationCommand>,
 ) {
-    // TIS is main-thread-only (uncatchable SIGTRAP off-main): install the
-    // keyboard-language watcher here, on the main thread, so the pipeline
-    // thread reads its cache instead of ever touching TIS itself.
-    vuho_os_integration::install_language_watcher(
-        objc2::MainThreadMarker::new().expect(
-            "open_dictation_channels runs on the main thread (called from wire_production)",
-        ),
-    );
-
     let (event_tx, event_rx) = unbounded::<DictationEvent>();
     let (cmd_tx, cmd_rx) = unbounded::<DictationCommand>();
-
-    // Request microphone permission proactively on the main thread.
-    // macOS TCC dialogs only appear reliably from the main run-loop;
-    // if we wait until vuho_start_stream (called from a background thread),
-    // the dialog may never appear and the stream fails silently.
-    request_mic_permission_on_startup(&event_tx);
-
+    platform::prepare_dictation(&event_tx);
     (event_tx, event_rx, cmd_tx, cmd_rx)
-}
-
-/// Check microphone permission status at app startup.
-///
-/// `vuho_stt_engine::mic_permission_status()` reads `AVCaptureDevice`'s TCC
-/// authorization status via `vuho-audio` (no `CoreML` model, no engine,
-/// involved — this check works before/independent of the warmup in
-/// [`spawn_warmup_and_bridge`]). On macOS, the system TCC dialog itself is
-/// triggered automatically by the first real capture attempt: either this
-/// function's own `NotDetermined` branch (which calls
-/// `vuho_stt_engine::request_mic_permission`, itself firing
-/// `request_mic_access_async` once, fire-and-forget), or, failing that,
-/// `ParakeetEngine::start_stream`'s own synchronous precheck the first time
-/// a dictation session actually starts. This function only checks and
-/// warns/emits; it doesn't block app startup on the user's answer.
-///
-/// Emits a `DictationEvent::Error { kind: MicPermissionDenied, .. }` on
-/// `Denied`/`Restricted`, so the overlay's event drain prompts the user to
-/// grant access in System Settings (`event_loop::apply_events`'s
-/// `MicPermissionDenied` arm → `permissions::show_microphone_denied`). Under
-/// normal startup this branch is unreachable — the ADR-016 preflight gate
-/// (`readiness::missing_permissions`) already blocks the app before
-/// `wire_production` (and thus this function) ever runs unless Microphone
-/// access is `Authorized` — but it closes the TOCTOU window where the grant
-/// is revoked in System Settings between the gate's check and this call,
-/// which would otherwise leave the user with only the silent log lines this
-/// function used to emit and no on-screen signal at all.
-///
-/// Safe to emit synchronously here despite `wiring.rs`'s general "no modal
-/// while the top-level `Application::run` closure holds the app context
-/// borrowed" hazard (see [`start_hotkey`]'s doc comment): sending on
-/// `event_tx` is not itself modal — the actual `NSAlert::runModal()` call
-/// happens later, inside `spawn_event_drain`'s task, which GPUI's
-/// `ForegroundExecutor` dispatches to run *after* this closure returns
-/// (`ForegroundExecutor::spawn`'s doc: "Enqueues the given Task to run on
-/// the main thread at some point in the future" — not synchronously inline).
-fn request_mic_permission_on_startup(event_tx: &crossbeam_channel::Sender<DictationEvent>) {
-    use vuho_stt_engine::MicAuthStatus;
-
-    match vuho_stt_engine::mic_permission_status() {
-        MicAuthStatus::Authorized => log::info!("mic permission: already granted"),
-        MicAuthStatus::NotDetermined => {
-            // Fire the native TCC dialog now, on the main thread — dialogs
-            // only appear reliably from the main run-loop; waiting until a
-            // background thread's stream start risks the dialog never
-            // appearing at all (see `request_mic_permission`'s own doc).
-            let _ = vuho_stt_engine::request_mic_permission();
-            log::info!("mic permission: not yet determined — system prompt triggered");
-        }
-        MicAuthStatus::Denied | MicAuthStatus::Restricted => {
-            log::warn!("vuho: microphone access denied");
-            log::warn!("vuho: grant access in System Settings → Privacy & Security → Microphone");
-            let _ = event_tx.send(DictationEvent::Error {
-                message: "Microphone access denied. Grant it in System Settings → Privacy & \
-                          Security → Microphone."
-                    .to_string(),
-                recoverable: true,
-                kind: vuho_domain::ErrorKind::MicPermissionDenied,
-            });
-        }
-    }
 }
 
 /// Load the engine (once the model is available) off the main thread, then
@@ -1014,7 +923,7 @@ fn load_engine_and_session(
 ///
 /// Deliberately does **not** touch `ui_tx` — see [`Phase`]'s doc comment.
 /// This thread, and the loop it reports to, are the two sides of "the
-/// download thread... report[s] inward to the loop; the loop owns the
+/// download thread... report\[s\] inward to the loop; the loop owns the
 /// outward transition": before this fix, this function (and a second
 /// forwarding thread it used to spawn) sent `UiCommand::ModelStatus`
 /// directly, which is exactly what let a stale `Downloading` tick from one
@@ -1039,38 +948,6 @@ fn spawn_download_thread(model_id: &str) -> (Receiver<DownloadOutcome>, Receiver
         let _ = done_tx.send(outcome);
     });
     (done_rx, progress_rx)
-}
-
-/// Start the global hotkey with the persisted preset (`CapsLock` by default).
-///
-/// On failure (Accessibility not granted), prompts for the grant; the menu
-/// bar still works and the hotkey binds after a relaunch (or after the user
-/// grants access and re-selects a preset in the panel's Settings tab).
-/// `permissions::prompt_accessibility` is self-deferring, so calling it here
-/// — synchronously, inside GPUI's top-level `Application::run` closure — is
-/// safe without this function needing its own deferral wrapper.
-fn start_hotkey(
-    cmd_tx: &crossbeam_channel::Sender<vuho_domain::DictationCommand>,
-    settings: &vuho_settings::SettingsStore,
-    status: &gpui::Entity<StatusModel>,
-    cx: &mut App,
-) -> vuho_os_integration::HotkeyListener {
-    let mut hotkey = vuho_os_integration::HotkeyListener::new();
-    let preset = settings.get().hotkey;
-    let config = hotkey_presets::to_hotkey_config(preset);
-    log::info!("hotkey: starting with config {config:?}");
-    let new_hotkey_state = if hotkey.start(cmd_tx, config).is_err() {
-        log::warn!("hotkey: start failed — Accessibility not granted");
-        permissions::prompt_accessibility();
-        HotkeyState::Failed(preset)
-    } else {
-        HotkeyState::Active(preset)
-    };
-    status.update(cx, |model, cx| {
-        model.hotkey = new_hotkey_state;
-        cx.notify();
-    });
-    hotkey
 }
 
 #[cfg(test)]
@@ -1314,13 +1191,39 @@ mod tests {
     }
 
     #[test]
-    fn a_known_persisted_speech_model_is_selected() {
+    fn a_known_persisted_speech_model_this_os_runs_is_selected() {
         let settings = dummy_settings();
-        for id in vuho_model_paths::manifest().stt.models.keys() {
+        let models = &vuho_model_paths::manifest().stt.models;
+        for (id, _) in models
+            .iter()
+            .filter(|(_, model)| vuho_stt_engine::runs_on_this_os(model))
+        {
             settings
                 .update(|s| s.speech_model = Some(id.clone()))
                 .expect("temp settings are writable");
             assert_eq!(&selected_model_id(&settings), id);
+        }
+    }
+
+    /// A settings file synced from the other OS can name a model this one
+    /// cannot run; it must fall back to this OS's default, never be loaded.
+    #[test]
+    fn a_persisted_speech_model_of_the_other_os_falls_back_to_the_default() {
+        let settings = dummy_settings();
+        let models = &vuho_model_paths::manifest().stt.models;
+        let mut other_os = models
+            .iter()
+            .filter(|(_, model)| !vuho_stt_engine::runs_on_this_os(model))
+            .peekable();
+        assert!(
+            other_os.peek().is_some(),
+            "the manifest names no other-OS model"
+        );
+        for (id, _) in other_os {
+            settings
+                .update(|s| s.speech_model = Some(id.clone()))
+                .expect("temp settings are writable");
+            assert_eq!(selected_model_id(&settings), default_model(), "{id}");
         }
     }
 

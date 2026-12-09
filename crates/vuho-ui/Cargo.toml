@@ -31,6 +31,8 @@ crossbeam-channel = { workspace = true }
 fastrand = { workspace = true }
 env_logger = { workspace = true }
 log = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true }
 objc2-core-graphics = { workspace = true }
@@ -40,6 +42,7 @@ dispatch2 = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["wayland"] }
+ksni = { workspace = true }
 
 [dev-dependencies]
 # Enables `SettingsStore::new_temp` for `wiring.rs`'s provisioning-state-machine

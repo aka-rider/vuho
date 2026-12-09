@@ -1,11 +1,17 @@
 //! The unified panel (ARCHITECTURE.md ADR-021): one non-activating,
-//! always-on-top `NSPanel` showing a single tabbed presentation (Overlay /
+//! always-on-top window showing a single tabbed presentation (Overlay /
 //! Settings) — there is no separate click-through dictation-overlay
 //! presentation any more. The window is always mouse-interactive but never
-//! takes keyboard focus (`window_config::apply_window_config`'s
-//! `setBecomesKeyOnlyIfNeeded`), so clicking the tab strip or a Settings
-//! control never steals the destination of `inject_text`'s synthesized ⌘V
-//! away from whatever app the user is dictating into.
+//! takes keyboard focus, so clicking the tab strip or a Settings control
+//! never steals the destination of `inject_text`'s synthesized paste away
+//! from whatever app the user is dictating into.
+//!
+//! The window itself is the OS's (`crate::platform::surface`): on macOS a
+//! non-activating `NSPanel` (`setBecomesKeyOnlyIfNeeded`), on Linux an
+//! `Overlay`-layer wlr layer-shell surface with no keyboard interactivity.
+//! This module decides *what* the panel shows and how tall it is; the
+//! surface functions ([`apply_geometry`] and the `order_front`/`order_out`
+//! calls) are the only places it touches the window.
 //!
 //! **Height follows the active [`Tab`], not the entry point** ([`panel_height`]):
 //! `Tab::Overlay` is short (just the tab strip + the dictation content),
@@ -29,12 +35,12 @@
 
 use gpui::{
     div, prelude::*, px, App, AsyncApp, Bounds, Context, Div, Entity, Hsla, IntoElement, Pixels,
-    Point, Render, Size, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    Point, Render, Size, Window, WindowBounds, WindowHandle, WindowOptions,
 };
 
 use crate::overlay::OverlayModel;
+use crate::platform::surface;
 use crate::theme;
-use crate::window_config;
 
 #[cfg(not(feature = "demo"))]
 use std::time::Duration;
@@ -46,7 +52,7 @@ use crate::assets::{GEAR_ICON, WAVEFORM_ICON};
 #[cfg(not(feature = "demo"))]
 use crate::controls;
 #[cfg(not(feature = "demo"))]
-use crate::readiness;
+use crate::platform;
 #[cfg(not(feature = "demo"))]
 use crate::settings_tab::SettingsTab;
 #[cfg(not(feature = "demo"))]
@@ -55,7 +61,7 @@ use vuho_domain::ModelStatus;
 /// Distance from the bottom of the display to the panel's bottom edge.
 /// Unchanged from the old overlay window's `OVERLAY_BOTTOM_MARGIN` — the
 /// invariant every tab's frame is anchored to (see the module doc comment).
-const PANEL_BOTTOM_MARGIN: Pixels = px(120.0);
+pub(crate) const PANEL_BOTTOM_MARGIN: Pixels = px(120.0);
 
 const PANEL_WIDTH: Pixels = px(460.0);
 
@@ -174,16 +180,17 @@ pub(crate) struct PanelRoot {
 
 // ── Construction ─────────────────────────────────────────────────────────
 
-/// Shared `WindowOptions` for both builds: `PopUp` (non-activating panel),
-/// no titlebar, created hidden, transparent background (the panel's own
-/// chrome — [`panel_chrome`] — paints its own background).
+/// Shared `WindowOptions` for both builds: the OS's panel window kind
+/// ([`surface::window_kind`]), no titlebar, created hidden, transparent
+/// background (the panel's own chrome — [`panel_chrome`] — paints its own
+/// background).
 fn panel_window_options(bounds: Bounds<Pixels>) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
         focus: false,
         show: false,
-        kind: WindowKind::PopUp,
+        kind: surface::window_kind(),
         is_resizable: false,
         is_minimizable: false,
         window_background: gpui::WindowBackgroundAppearance::Transparent,
@@ -207,7 +214,7 @@ pub(crate) async fn create_panel(
     let options = cx.update(|cx| panel_window_options(panel_bounds(cx, Tab::Overlay)));
     cx.open_window(options, move |window, cx| {
         window.set_window_title("Vuho");
-        window_config::apply_window_config(window);
+        surface::apply_window_config(window);
         let overlay = cx.new(|cx| OverlayModel::new(window, cx));
         cx.new(|cx| {
             cx.observe(&overlay, |_this, _overlay, cx| cx.notify())
@@ -240,7 +247,7 @@ pub(crate) async fn create_panel(cx: &mut AsyncApp) -> WindowHandle<PanelRoot> {
     let options = cx.update(|cx| panel_window_options(panel_bounds(cx, Tab::Overlay)));
     cx.open_window(options, |window, cx| {
         window.set_window_title("Vuho");
-        window_config::apply_window_config(window);
+        surface::apply_window_config(window);
         let overlay = cx.new(|cx| OverlayModel::new(window, cx));
         cx.new(|cx| {
             cx.observe(&overlay, |_this, _overlay, cx| cx.notify())
@@ -287,7 +294,7 @@ fn bottom_center_origin(
 /// `tab`'s frame: bottom-center on the primary display, at the origin if
 /// there is no display at all (matching `WindowBounds::centered`'s
 /// no-display fallback in spirit — this crate needs the plain
-/// `Bounds<Pixels>` shape for [`window_config::set_frame`], not the
+/// `Bounds<Pixels>` shape for [`surface::set_frame`], not the
 /// `WindowBounds` enum).
 ///
 /// The single source of the panel's geometry: window creation and every
@@ -315,7 +322,7 @@ fn panel_bounds(cx: &App, tab: Tab) -> Bounds<Pixels> {
 
 // ── Geometry surgery (the one chokepoint — CONSTITUTION rule 26) ──────────
 
-/// Apply the `NSWindow` frame implied by `tab`. The **only** place a tab
+/// Apply the window frame implied by `tab`. The **only** place a tab
 /// switch's window-level effect is applied — every public transition
 /// function below goes through this, and `render_tab_button`'s click
 /// listener calls it directly whenever the active tab changes.
@@ -323,10 +330,11 @@ fn panel_bounds(cx: &App, tab: Tab) -> Bounds<Pixels> {
 /// Re-resolves the frame against whichever display is primary *now*, so the
 /// panel follows a display change (a monitor unplugged, a new primary chosen
 /// in System Settings) that happened since the last time it was shown. See
-/// `window_config::set_frame`'s G2 note for why that resolution is always
-/// against the primary display.
-fn apply_geometry(cx: &App, tab: Tab) {
-    window_config::set_frame(panel_bounds(cx, tab));
+/// the macOS `set_frame`'s G2 note for why that resolution is always against
+/// the primary display; on Linux only the size applies (the compositor
+/// places a layer surface).
+fn apply_geometry(window: &mut Window, cx: &App, tab: Tab) {
+    surface::set_frame(window, panel_bounds(cx, tab));
 }
 
 // ── Public transitions ─────────────────────────────────────────────────────
@@ -342,11 +350,11 @@ fn apply_geometry(cx: &App, tab: Tab) {
 #[cfg(not(feature = "demo"))]
 pub(crate) fn show(panel: WindowHandle<PanelRoot>, tab: Tab, cx: &mut App) {
     let needs_poll = panel
-        .update(cx, |root, _window, cx| {
+        .update(cx, |root, window, cx| {
             root.active_tab = tab;
             root.auto_shown = false;
-            apply_geometry(cx, tab);
-            window_config::order_front();
+            apply_geometry(window, cx, tab);
+            surface::order_front(window);
             root.shown = true;
             if tab == Tab::Settings {
                 root.settings.update(cx, SettingsTab::refresh_devices);
@@ -402,13 +410,13 @@ pub(crate) fn open_from_tray(panel: WindowHandle<PanelRoot>, cx: &mut App) {
 /// screen. Marks the show as automatic (`auto_shown = true`), so
 /// [`hide_after_session`] is allowed to close it again once the session
 /// ends.
-fn show_if_hidden_root(root: &mut PanelRoot, cx: &App, tab: Tab) {
+fn show_if_hidden_root(root: &mut PanelRoot, window: &mut Window, cx: &App, tab: Tab) {
     if root.shown {
         return;
     }
     root.active_tab = tab;
-    apply_geometry(cx, tab);
-    window_config::order_front();
+    apply_geometry(window, cx, tab);
+    surface::order_front(window);
     root.shown = true;
     root.auto_shown = true;
 }
@@ -417,8 +425,8 @@ fn show_if_hidden_root(root: &mut PanelRoot, cx: &App, tab: Tab) {
 /// public re-show call (`event_loop`'s `maybe_show_for_outcome`).
 #[cfg(not(feature = "demo"))]
 pub(crate) fn show_if_hidden(panel: WindowHandle<PanelRoot>, cx: &mut App, tab: Tab) {
-    let _ = panel.update(cx, |root, _window, cx| {
-        show_if_hidden_root(root, cx, tab);
+    let _ = panel.update(cx, |root, window, cx| {
+        show_if_hidden_root(root, window, cx, tab);
         cx.notify();
     });
 }
@@ -430,10 +438,10 @@ pub(crate) fn show_if_hidden(panel: WindowHandle<PanelRoot>, cx: &mut App, tab: 
 /// down if it was on Settings) so the live transcript is never hidden
 /// behind Settings.
 pub(crate) fn on_session_started(panel: WindowHandle<PanelRoot>, cx: &mut App) {
-    let _ = panel.update(cx, |root, _window, cx| {
-        show_if_hidden_root(root, cx, Tab::Overlay);
+    let _ = panel.update(cx, |root, window, cx| {
+        show_if_hidden_root(root, window, cx, Tab::Overlay);
         root.active_tab = Tab::Overlay;
-        apply_geometry(cx, Tab::Overlay);
+        apply_geometry(window, cx, Tab::Overlay);
         cx.notify();
     });
 }
@@ -455,11 +463,11 @@ pub(crate) fn is_shown(panel: WindowHandle<PanelRoot>, cx: &mut App) -> bool {
 /// (nothing about a finished dictation session should close a window the
 /// user opened deliberately).
 pub(crate) fn hide_after_session(panel: WindowHandle<PanelRoot>, cx: &mut App) {
-    let _ = panel.update(cx, |root, _window, cx| {
+    let _ = panel.update(cx, |root, window, cx| {
         if !root.auto_shown {
             return;
         }
-        window_config::order_out();
+        surface::order_out(window);
         root.shown = false;
         // permissions_poll is deliberately left untouched here (F4, amended
         // G1): reaching this point already means the panel was only
@@ -485,8 +493,8 @@ pub(crate) fn hide_after_session(panel: WindowHandle<PanelRoot>, cx: &mut App) {
 /// panel alone).
 #[cfg(not(feature = "demo"))]
 pub(crate) fn hide(panel: WindowHandle<PanelRoot>, cx: &mut App) {
-    let _ = panel.update(cx, |root, _window, cx| {
-        hide_root(root, cx);
+    let _ = panel.update(cx, |root, window, cx| {
+        hide_root(root, window, cx);
         cx.notify();
     });
 }
@@ -510,8 +518,8 @@ pub(crate) fn hide(panel: WindowHandle<PanelRoot>, cx: &mut App) {
 /// through a `WindowHandle`) call, so there is exactly one hide
 /// implementation, not two.
 #[cfg(not(feature = "demo"))]
-fn hide_root(root: &mut PanelRoot, cx: &mut App) {
-    window_config::order_out();
+fn hide_root(root: &mut PanelRoot, window: &mut Window, cx: &mut App) {
+    surface::order_out(window);
     root.shown = false;
     root.auto_shown = false;
     if root.status.read(cx).permissions_missing.is_empty() {
@@ -524,18 +532,18 @@ fn hide_root(root: &mut PanelRoot, cx: &mut App) {
 // ── Permissions poll ─────────────────────────────────────────────────────
 
 /// Refresh `StatusModel::permissions_missing` from
-/// [`readiness::missing_permissions`], writing only when the value actually
+/// [`platform::missing_permissions`], writing only when the value actually
 /// changed (so a granted-permission tick that changes nothing never
 /// triggers a spurious repaint) — returns whether the freshly-read list is
 /// empty. The single derivation every writer goes through (G7/F6):
 /// [`show`]'s synchronous first-paint seed and
 /// [`start_permissions_poll`]'s own tick both call this and can therefore
-/// never disagree in shape (`main.rs`'s `run_gate_blocked` seed is the one
+/// never disagree in shape (`macos::app`'s `run_gate_blocked` seed is the one
 /// remaining writer that predates the panel existing at all and so can't
 /// call it — see that function's own doc comment).
 #[cfg(not(feature = "demo"))]
 fn refresh_permissions_missing(status: &Entity<StatusModel>, cx: &mut App) -> bool {
-    let missing = readiness::missing_permissions();
+    let missing = platform::missing_permissions();
     let is_empty = missing.is_empty();
     status.update(cx, |status, cx| {
         if status.permissions_missing != missing {
@@ -618,15 +626,21 @@ impl Render for PanelRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A demo build never shows a tab strip — see the module doc
         // comment — so the render is unconditionally just the overlay
-        // content inside the shared chrome.
-        panel_chrome().child(self.overlay.read(cx).render_content())
+        // content inside the shared chrome — painted only while shown on an
+        // OS that hides by not painting ([`surface::visible`]).
+        surface::visible(
+            self.shown,
+            panel_chrome()
+                .child(self.overlay.read(cx).render_content())
+                .into_any_element(),
+        )
     }
 }
 
 #[cfg(not(feature = "demo"))]
 impl Render for PanelRoot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_panel(cx)
+        surface::visible(self.shown, self.render_panel(cx).into_any_element())
     }
 }
 
@@ -689,8 +703,8 @@ impl PanelRoot {
             .text_color(theme::TEXT_TERTIARY)
             .hover(|style| style.bg(theme::FILL_HOVER).text_color(theme::TEXT_PRIMARY))
             .child("✕")
-            .on_click(cx.listener(|this, _event, _window, cx| {
-                hide_root(this, cx);
+            .on_click(cx.listener(|this, _event, window, cx| {
+                hide_root(this, window, cx);
                 cx.notify();
             }))
     }
@@ -743,9 +757,9 @@ impl PanelRoot {
         } else {
             button.hover(|style| style.bg(theme::FILL_HOVER))
         };
-        button.on_click(cx.listener(move |this, _event, _window, cx| {
+        button.on_click(cx.listener(move |this, _event, window, cx| {
             this.active_tab = tab;
-            apply_geometry(cx, tab);
+            apply_geometry(window, cx, tab);
             if tab == Tab::Settings {
                 this.settings.update(cx, SettingsTab::refresh_devices);
             }
@@ -861,9 +875,9 @@ impl PanelRoot {
                 "Open Settings",
                 "panel-idle-open-settings",
                 theme::ACCENT,
-                cx.listener(|this, _event, _window, cx| {
+                cx.listener(|this, _event, window, cx| {
                     this.active_tab = Tab::Settings;
-                    apply_geometry(cx, Tab::Settings);
+                    apply_geometry(window, cx, Tab::Settings);
                     this.settings.update(cx, SettingsTab::refresh_devices);
                     cx.notify();
                 }),
