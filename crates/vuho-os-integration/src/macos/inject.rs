@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use objc2_app_kit::NSPasteboard;
 
-use crate::copy_to_clipboard;
-use crate::sys;
+use super::clipboard::copy_to_clipboard;
+use super::sys;
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
@@ -137,18 +137,20 @@ fn poll_until_changed_or_budget(
 /// Returns `OsError::InjectionFailed` if `CGEvent` creation or posting fails.
 fn paste_via_cmd_v() -> Result<(), crate::OsError> {
     let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
-        .ok_or(crate::OsError::InjectionFailed)?;
+        .ok_or_else(|| crate::OsError::InjectionFailed("CGEventSource creation failed".into()))?;
     let flags = CGEventFlags::MaskCommand;
 
     // Key down V with Command.
-    let key_down = CGEvent::new_keyboard_event(Some(&source), KEYCODE_V, true)
-        .ok_or(crate::OsError::InjectionFailed)?;
+    let key_down =
+        CGEvent::new_keyboard_event(Some(&source), KEYCODE_V, true).ok_or_else(|| {
+            crate::OsError::InjectionFailed("V key-down event creation failed".into())
+        })?;
     CGEvent::set_flags(Some(&key_down), flags);
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&key_down));
 
     // Key up V with Command.
     let key_up = CGEvent::new_keyboard_event(Some(&source), KEYCODE_V, false)
-        .ok_or(crate::OsError::InjectionFailed)?;
+        .ok_or_else(|| crate::OsError::InjectionFailed("V key-up event creation failed".into()))?;
     CGEvent::set_flags(Some(&key_up), flags);
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&key_up));
 

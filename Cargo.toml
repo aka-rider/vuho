@@ -25,6 +25,8 @@ members = [
 # is exactly the drift the tag-driven scheme removes.
 version = "0.0.0-dev"
 edition = "2021"
+# 1.100: gpui-pre's Zed snapshot needs it (vuho-ui); the Linux crates alone need only 1.89
+# (std::fs::File::try_lock, vuho-os-integration's single-instance flock).
 rust-version = "1.100"
 license = "MIT"
 # Not published to crates.io — a local macOS app, not a library ecosystem.
@@ -87,6 +89,12 @@ ort = { version = "=2.0.0-rc.10", features = ["ndarray"] }
 num_cpus = "1"
 raw-window-handle = "0.6"
 fastrand = "2.0"
+tempfile = "3"
+# Linux OS integration (ADR-024): clipboard over wlr/ext data-control,
+# Sway IPC for the focused app_id and the keyboard layout, evdev.xml parsing.
+wl-clipboard-rs = "0.9"
+swayipc = "4"
+roxmltree = "0.21"
 
 [workspace.lints.clippy]
 all = { level = "warn" }
