@@ -81,11 +81,15 @@ use gpui::{AppContext as _, Entity};
 fn main() {
     // Default to `info` — env_logger's own default is `error`, which silently
     // discards every `info!` in the pipeline. `RUST_LOG` still overrides.
-    // zbus (the Linux tray's D-Bus) logs every handshake step at `info`,
-    // partly as `tracing::span` records; keep those to warnings.
-    if let Err(e) = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,zbus=warn,tracing::span=warn"),
-    )
+    // Dependencies that log routine internals at `info` are kept to
+    // warnings: zbus (the Linux tray's D-Bus) logs every handshake step,
+    // partly as `tracing::span` records; ONNX Runtime (`ort`) logs ~60
+    // graph-optimizer lines per session, and Silero VAD opens one session
+    // per dictation; hf-hub's Xet transfer (`xet*`) logs every chunk and
+    // concurrency step of a model download.
+    if let Err(e) = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        "info,zbus=warn,tracing::span=warn,ort=warn,xet=warn,xet_client=warn,xet_data=warn",
+    ))
     .try_init()
     {
         log::warn!("vuho: failed to init logger: {e}");
