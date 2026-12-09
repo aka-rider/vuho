@@ -62,7 +62,6 @@
   - aarch64 RPMs: the spec is `ExclusiveArch: x86_64`; nothing built or ran on aarch64 Fedora, and the repo layout and `release-vuho.yml` only know `fedora/44/x86_64`.
   - `License:` is the workspace's `MIT` only; the binary statically links Rust dependencies under other licences. Aggregate them (e.g. with `cargo about`) into the tag and a shipped notices file.
   - Pre-release tags (`v1.2.0-rc.1`) skip the RPM job: RPM's `Version` needs `~` instead of `-`, which would also change the asset name `release-vuho.yml` downloads.
-  - Spec build requirements are researched from the gpui-pre 0.3.16 dependency tree, not from a real build: `pkgconfig(wayland-client)` is a guess (the library is dlopen'd), and `libxkbcommon-devel`/`vulkan-loader-devel` were left out. Correct the list the first time `vuho-ui` builds on Fedora.
 - **Streaming lost "ask" once in four live jfk.wav runs on vekrona (x86_64, ONNX):** the session
   pasted "And so my fellow Americans and not What your country can do for you." The partial
   shown while "ask" was still being spoken already read "…Americans and", so the window edge cut

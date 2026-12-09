@@ -34,25 +34,20 @@ BuildRequires:  clang
 BuildRequires:  cmake
 BuildRequires:  desktop-file-utils
 BuildRequires:  systemd-rpm-macros
-# -sys crates that locate their library through pkg-config (checked against
-# the gpui-pre 0.3.16 dependency tree in Cargo.lock):
+# Libraries the link line names (-lxkbcommon, -lasound, -lfreetype), checked
+# against a real build on Fedora 44. Nothing else is needed at build time:
+# wayland, vulkan, fontconfig and openssl are dlopen'd or not linked at all.
+BuildRequires:  pkgconfig(xkbcommon)
 BuildRequires:  pkgconfig(alsa)
-BuildRequires:  pkgconfig(openssl)
-BuildRequires:  pkgconfig(fontconfig)
 BuildRequires:  pkgconfig(freetype2)
-# GUESS: gpui-pre-linux loads libwayland-client with dlopen (wayland-backend's
-# `dlopen` feature), so the header package may be unnecessary. Kept until a
-# real build shows it can go.
-BuildRequires:  pkgconfig(wayland-client)
-# Not listed on purpose: libxkbcommon-devel (the `xkbcommon` crate 0.8.0 depends
-# only on libc, memmap2 and xkeysym) and vulkan-loader-devel (wgpu's `ash` loads
-# libvulkan with dlopen). If the build disagrees, add them here.
 
 # Loaded with dlopen at run time, so rpm's ELF scan cannot see them. Linked
-# libraries (alsa, openssl, fontconfig, ...) are added automatically.
+# libraries (alsa, xkbcommon, libc, ...) are added automatically. The Wayland
+# client library is required by soname: rpmlint rejects the package name
+# (explicit-lib-dependency).
 Requires:       vulkan-loader
 Requires:       mesa-vulkan-drivers
-Requires:       libwayland-client
+Requires:       libwayland-client.so.0()(64bit)
 # xkeyboard-config's evdev.xml maps the Sway layout name to a language. (The
 # paste chord needs no helper: Vuho speaks the virtual keyboard protocol itself.)
 Requires:       xkeyboard-config
