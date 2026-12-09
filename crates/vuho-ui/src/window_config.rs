@@ -5,11 +5,8 @@
 //!
 //! We use raw `msg_send!` with [`objc2::runtime::AnyObject`] (the `id` type)
 //! rather than objc2 wrapper types, because the wrapper crates have
-//! granular feature flags that don't cover every selector we need. The two
-//! exceptions are [`set_accessory_activation_policy`], which uses the typed
-//! `NSApplication::setActivationPolicy` — the raw `objc_msgSend` workaround
-//! it used to need is gone (see that function's doc comment history) — and
-//! [`set_frame`]'s screen resolution, which uses the typed
+//! granular feature flags that don't cover every selector we need. The one
+//! exception is [`set_frame`]'s screen resolution, which uses the typed
 //! `NSScreen::screens`/`mainScreen`/`frame` (G2) rather than raw
 //! `msg_send!` because the array/`Option` return shapes are awkward to
 //! thread through untyped `AnyObject` pointers.
@@ -251,24 +248,6 @@ fn gpui_origin_to_cocoa(
     (cocoa_x, cocoa_y)
 }
 
-/// Set app activation policy to Accessory (no Dock icon, non-activating).
-///
-/// This prevents the app from appearing in the Dock and from becoming
-/// the active (frontmost) app — critical for criterion 1.
-///
-/// Must be called from the main thread — GPUI's own event loop runs there,
-/// so every real caller already satisfies this; if called off the main
-/// thread (e.g. a hypothetical future refactor), this logs a warning and is
-/// a no-op rather than panicking.
-pub(crate) fn set_accessory_activation_policy() {
-    let Some(mtm) = objc2::MainThreadMarker::new() else {
-        log::warn!("window_config: set_accessory_activation_policy called off the main thread");
-        return;
-    };
-    let ns_app = objc2_app_kit::NSApplication::sharedApplication(mtm);
-    ns_app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Accessory);
-}
-
 /// Get the `NSWindow*` from a GPUI `Window` via `raw_window_handle`.
 ///
 /// The path is:
@@ -316,19 +295,8 @@ fn get_ns_window(window: &mut Window) -> Option<*mut AnyObject> {
 mod tests {
     use super::*;
 
-    /// Verify constants match macOS documentation.
-    #[test]
-    fn window_level_constants() {
-        // kCGScreenSaverWindowLevel = 1000 (above menu bar at 100, fullscreen at 107).
-        assert_eq!(OVERLAY_LEVEL, 1000);
-        // set_accessory_activation_policy uses the typed
-        // NSApplicationActivationPolicy::Accessory constant directly (value
-        // 1, per objc2-app-kit) — no raw literal left to cross-check here.
-        assert_eq!(objc2_app_kit::NSApplicationActivationPolicy::Accessory.0, 1);
-    }
-
     /// Reference implementation of gpui's `bounds()` read-back math
-    /// (vendored gpui mac/window.rs:515-530), used only to verify the
+    /// (`gpui-pre-macos-0.3.16/src/window.rs:964-985`), used only to verify the
     /// round trip below — `gpui_origin_to_cocoa` must be its exact inverse.
     fn cocoa_origin_to_gpui(
         cocoa_x: f64,

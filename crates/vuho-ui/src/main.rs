@@ -32,7 +32,7 @@ mod app_state;
 mod app_status;
 // The `Assets` `AssetSource` (icons/*.svg) is always compiled — the panel's
 // tab strip (production only) needs the icons, and the demo build still
-// creates the same GPUI `Application::new().with_assets(..)`.
+// creates the same GPUI `gpui_platform::application().with_assets(..)`.
 mod assets;
 #[cfg(not(feature = "demo"))]
 mod controls;
@@ -52,7 +52,7 @@ mod window_config;
 #[cfg(not(feature = "demo"))]
 mod wiring;
 
-use gpui::{App, Application};
+use gpui::App;
 #[cfg(not(feature = "demo"))]
 use gpui::{AppContext as _, Entity};
 
@@ -80,19 +80,20 @@ fn main() {
     {
         log::warn!("vuho: failed to init logger: {e}");
     }
-    Application::new()
+    gpui_platform::application()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
             bind_quit_hotkey(cx);
 
-            // Set accessory activation policy: no Dock icon, non-activating.
-            window_config::set_accessory_activation_policy();
+            // Accessory activation policy: no Dock icon, non-activating.
+            cx.set_activation_policy(gpui::ActivationPolicy::Accessory);
 
             #[cfg(feature = "demo")]
-            {
-                let panel = panel::create_panel(cx);
-                demo::run_demo_mode(panel, cx);
-            }
+            cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+                let panel = panel::create_panel(cx).await;
+                cx.update(|cx| demo::run_demo_mode(panel, cx));
+            })
+            .detach();
 
             #[cfg(not(feature = "demo"))]
             run_production(cx);
@@ -124,7 +125,8 @@ fn bind_quit_hotkey(cx: &mut App) {
 /// `main`). Builds everything that must exist *before* deciding whether
 /// startup is blocked on a missing permission: the settings store, the
 /// `StatusModel`/`SettingsTab` entities (shared by the panel and, once
-/// wiring runs, the dictation session), and the panel itself. See
+/// wiring runs, the dictation session), and the panel itself — then hands
+/// over to [`run_with_panel`] once GPUI has opened the window. See
 /// ARCHITECTURE.md ADR-021 — this is the merged preflight-gate-into-panel
 /// design that replaces the old `run_preflight_gate_and_check_if_blocked`.
 ///
@@ -140,29 +142,47 @@ fn run_production(cx: &mut App) {
     // Single owner of the settings file for the process (CONSTITUTION rule 1).
     let settings = Arc::new(vuho_settings::SettingsStore::load_or_default());
 
-    let (ui_tx, ui_rx) = unbounded::<app_state::UiCommand>();
     let (provision_tx, provision_rx) = unbounded::<wiring::ProvisionCommand>();
 
     let status = build_status_model(&settings, cx);
     let settings_tab = cx.new(|cx| {
         settings_tab::SettingsTab::new(status.clone(), settings.clone(), provision_tx, cx)
     });
-    let panel = panel::create_panel(status.clone(), settings_tab.clone(), cx);
+    cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+        let panel = panel::create_panel(status.clone(), settings_tab.clone(), cx).await;
+        cx.update(|cx| {
+            run_with_panel(panel, &settings, &status, &settings_tab, provision_rx, cx);
+        });
+    })
+    .detach();
+}
 
+/// The rest of [`run_production`], once the panel window exists: either the
+/// permissions-blocked gate or the full production wiring.
+#[cfg(not(feature = "demo"))]
+fn run_with_panel(
+    panel: gpui::WindowHandle<panel::PanelRoot>,
+    settings: &std::sync::Arc<vuho_settings::SettingsStore>,
+    status: &Entity<app_status::StatusModel>,
+    settings_tab: &Entity<settings_tab::SettingsTab>,
+    provision_rx: crossbeam_channel::Receiver<wiring::ProvisionCommand>,
+    cx: &mut App,
+) {
+    let (ui_tx, ui_rx) = crossbeam_channel::unbounded::<app_state::UiCommand>();
     let missing = readiness::missing_permissions();
     if !missing.is_empty() {
-        run_gate_blocked(cx, panel, &status, missing, ui_tx, ui_rx);
+        run_gate_blocked(cx, panel, status, missing, ui_tx, ui_rx);
         return;
     }
 
     wiring::wire_production(
         panel,
-        &settings,
+        settings,
         ui_tx,
         ui_rx,
         provision_rx,
-        status,
-        &settings_tab,
+        status.clone(),
+        settings_tab,
         cx,
     );
     bind_select_settings_tab(cx, panel);

@@ -12,7 +12,14 @@ name = "vuho"
 path = "src/main.rs"
 
 [dependencies]
-gpui = "0.2"
+# gpui-pre: an unofficial crates.io snapshot of Zed main (gpui 0.2.2 has no
+# `WindowKind::LayerShell`, which the Linux overlay needs — ADR-024). Exact
+# pins: each snapshot may break the API.
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+# `font-kit` is the macOS text system (without it gpui_macos falls back to a
+# no-op one). Metal shaders are precompiled by `xcrun metal` at build time, as
+# with gpui 0.2.2 (no `runtime_shaders`).
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit"] }
 vuho-domain = { workspace = true }
 vuho-stt-engine = { workspace = true }
 vuho-dictation = { workspace = true }
@@ -30,6 +37,9 @@ objc2-core-graphics = { workspace = true }
 objc2-foundation = { workspace = true }
 raw-window-handle = { workspace = true }
 dispatch2 = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["wayland"] }
 
 [dev-dependencies]
 # Enables `SettingsStore::new_temp` for `wiring.rs`'s provisioning-state-machine

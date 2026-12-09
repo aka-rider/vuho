@@ -35,7 +35,7 @@ pub(crate) type StatusHandle = ();
 /// gating each individually.
 #[cfg(not(feature = "demo"))]
 fn set_recording(status: &StatusHandle, recording: bool, cx: &mut gpui::AsyncApp) {
-    let _ = status.update(cx, |model, cx| {
+    status.update(cx, |model, cx| {
         model.recording = recording;
         cx.notify();
     });
@@ -73,7 +73,7 @@ fn maybe_show_for_outcome(
         InjectionOutcome::ClipboardOnly { .. } | InjectionOutcome::Failed { .. }
     );
     if needs_attention {
-        let _ = cx.update(|cx| panel::show_if_hidden(panel, cx, panel::Tab::Overlay));
+        cx.update(|cx| panel::show_if_hidden(panel, cx, panel::Tab::Overlay));
     }
 }
 
@@ -272,7 +272,7 @@ pub(crate) fn apply_events(
         // `&mut AsyncApp` (a distinct type, no implicit coercion between
         // them) — `AsyncApp::update` is the bridge, handing the closure a
         // real `&mut App` for the duration of the call.
-        let _ = cx.update(|cx| panel::on_session_started(panel, cx));
+        cx.update(|cx| panel::on_session_started(panel, cx));
     }
     hide_at
 }
@@ -290,7 +290,7 @@ pub(crate) fn maybe_hide(
             // See `apply_events`'s matching comment: bridge `&mut AsyncApp`
             // to the `&mut App` `hide_after_session` needs via
             // `AsyncApp::update`.
-            let _ = cx.update(|cx| panel::hide_after_session(panel, cx));
+            cx.update(|cx| panel::hide_after_session(panel, cx));
         }
     }
 }
@@ -358,12 +358,12 @@ pub(crate) fn spawn_ui_drain(
                 for command in commands {
                     match command {
                         crate::app_state::UiCommand::OpenPanel => {
-                            let _ = cx.update(|cx| panel::open_from_tray(panel, cx));
+                            cx.update(|cx| panel::open_from_tray(panel, cx));
                         }
                         crate::app_state::UiCommand::ModelStatus(model_status) => {
                             let failed =
                                 matches!(model_status, vuho_domain::ModelStatus::Failed { .. });
-                            let _ = status.update(&mut cx, |model, cx| {
+                            status.update(&mut cx, |model, cx| {
                                 model.model = Some(model_status.clone());
                                 cx.notify();
                             });
@@ -373,30 +373,29 @@ pub(crate) fn spawn_ui_drain(
                             // panel isn't already open (never steal focus
                             // from whatever the user is doing).
                             if failed {
-                                let shown =
-                                    cx.update(|cx| panel::is_shown(panel, cx)).unwrap_or(true);
+                                let shown = cx.update(|cx| panel::is_shown(panel, cx));
                                 if !shown {
-                                    let _ = cx.update(|cx| {
+                                    cx.update(|cx| {
                                         panel::show(panel, panel::Tab::Settings, cx);
                                     });
                                 }
                             }
                         }
                         crate::app_state::UiCommand::ModelList(models) => {
-                            let _ = status.update(&mut cx, |model, cx| {
+                            status.update(&mut cx, |model, cx| {
                                 model.models = models;
                                 cx.notify();
                             });
                         }
                         crate::app_state::UiCommand::EngineReady(Ok(())) => {
-                            let _ = status.update(&mut cx, |model, cx| {
+                            status.update(&mut cx, |model, cx| {
                                 model.engine = crate::app_status::EngineState::Ready;
                                 cx.notify();
                             });
                         }
                         crate::app_state::UiCommand::EngineReady(Err(e)) => {
                             log::error!("vuho: engine warmup failed: {e}");
-                            let _ = status.update(&mut cx, |model, cx| {
+                            status.update(&mut cx, |model, cx| {
                                 model.engine = crate::app_status::EngineState::Failed(e.clone());
                                 cx.notify();
                             });
