@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Linux application icon: the five-bar waveform of
+       crates/vuho-ui/assets/icons/waveform.svg (same paths) in white on a
+       dark rounded square. That asset is an alpha mask that gpui recolors at
+       paint time; as a launcher icon it would be black on whatever the theme
+       draws behind it, so it needs its own background and fill. -->
+  <rect width="24" height="24" rx="5.5" fill="#1f2430"/>
+  <g transform="translate(12 12) scale(0.72) translate(-12 -12)" fill="#ffffff">
+    <path d="
+      M2.8 8.2 A1.2 1.2 0 0 1 5.2 8.2 L5.2 15.8 A1.2 1.2 0 0 1 2.8 15.8 Z
+      M6.8 5.2 A1.2 1.2 0 0 1 9.2 5.2 L9.2 18.8 A1.2 1.2 0 0 1 6.8 18.8 Z
+      M10.8 2.2 A1.2 1.2 0 0 1 13.2 2.2 L13.2 21.8 A1.2 1.2 0 0 1 10.8 21.8 Z
+      M14.8 5.2 A1.2 1.2 0 0 1 17.2 5.2 L17.2 18.8 A1.2 1.2 0 0 1 14.8 18.8 Z
+      M18.8 8.2 A1.2 1.2 0 0 1 21.2 8.2 L21.2 15.8 A1.2 1.2 0 0 1 18.8 15.8 Z
+    "/>
+  </g>
+</svg>
