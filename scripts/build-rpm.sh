@@ -9,7 +9,9 @@
 #     then re-runs itself inside `podman run fedora:44`, so the build
 #     environment is the same one CI and users have. Cargo's registry, the
 #     target dir and ort's ONNX Runtime download live in the named volume
-#     `vuho-rpm-cache`, so a second run only recompiles what changed.
+#     `vuho-rpm-cache`, so a second run only recompiles what changed. The
+#     container is capped at VUHO_RPM_MEMORY (default 8g) and cargo at
+#     CARGO_BUILD_JOBS (default 6), so the build cannot take the host down.
 #   * Inside a container (CI's `container: fedora:44`, or the re-exec above):
 #     installs the BuildRequires and runs rpmbuild.
 #
@@ -25,6 +27,11 @@ set -euo pipefail
 VERSION="${1:?usage: build-rpm.sh VERSION}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FEDORA_IMAGE="registry.fedoraproject.org/fedora:44"
+# Resource caps, overridable from the environment. The Rust build of vuho-ui
+# (gpui, wgpu, ort) is memory hungry: uncapped it has OOM-killed a 16 GB host.
+# The container is capped as a whole, cargo's parallelism separately.
+RPM_MEMORY="${VUHO_RPM_MEMORY:-8g}"
+RPM_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
 
 "$REPO/scripts/check-version.sh" "$VERSION"
 
@@ -49,6 +56,8 @@ if [[ ! -e /run/.containerenv && ! -e /.dockerenv ]]; then
   mkdir -p "$REPO/dist"
   archive_head "$REPO/dist/vuho-$VERSION.tar.gz"
   exec podman run --rm \
+    --memory="$RPM_MEMORY" \
+    -e "CARGO_BUILD_JOBS=$RPM_BUILD_JOBS" \
     -v "$REPO:/src:Z" \
     -v vuho-rpm-cache:/cache \
     -e "VUHO_SOURCE_TARBALL=/src/dist/vuho-$VERSION.tar.gz" \
@@ -80,6 +89,8 @@ fi
 # Cargo and ort (which downloads ONNX Runtime at build time) read these.
 export CARGO_HOME="$CACHE/cargo"
 export XDG_CACHE_HOME="$CACHE/xdg"
+# Set by the re-exec above; in CI (no re-exec) this is where the default applies.
+export CARGO_BUILD_JOBS="$RPM_BUILD_JOBS"
 
 rpmbuild -bb "$SPEC" \
   --define "vuho_version $VERSION" \
