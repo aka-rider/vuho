@@ -67,9 +67,39 @@
         <name>ch</name>
         <description>German (Switzerland)</description>
         <languageList>
-          <iso639Id>gsw</iso639Id>
           <iso639Id>deu</iso639Id>
+          <iso639Id>gsw</iso639Id>
+        </languageList>
+      </configItem>
+    </layout>
+    <layout>
+      <configItem>
+        <name>be</name>
+        <description>Belgian</description>
+        <languageList>
+          <iso639Id>deu</iso639Id>
+          <iso639Id>nld</iso639Id>
           <iso639Id>fra</iso639Id>
+        </languageList>
+      </configItem>
+    </layout>
+    <layout>
+      <configItem>
+        <name>us_hr</name>
+        <description>Serbo-Croatian (US)</description>
+        <languageList>
+          <iso639Id>eng</iso639Id>
+          <iso639Id>hrv</iso639Id>
+        </languageList>
+      </configItem>
+    </layout>
+    <layout>
+      <configItem>
+        <name>us_twice</name>
+        <description>English (doubled)</description>
+        <languageList>
+          <iso639Id>eng</iso639Id>
+          <iso639Id>eng</iso639Id>
         </languageList>
       </configItem>
     </layout>

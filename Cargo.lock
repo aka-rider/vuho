@@ -7695,6 +7695,7 @@ version = "0.0.0-dev"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-channel",
+ "libc",
  "log",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",

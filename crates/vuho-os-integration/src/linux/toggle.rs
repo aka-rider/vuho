@@ -17,12 +17,10 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{bounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use vuho_domain::DictationCommand;
 
 use crate::OsError;
@@ -44,6 +42,10 @@ const MAX_LINE: u64 = 256;
 /// How long either side waits for the other's line before giving up, so a
 /// silent peer cannot block the accept thread or `vuho --toggle` forever.
 const PEER_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the accept thread waits before retrying after the process ran
+/// out of file descriptors or memory; requests meanwhile queue in the
+/// socket's backlog. The wait ends early on [`ToggleServer::stop`].
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// The directory holding the toggle socket and lock: `$XDG_RUNTIME_DIR`.
 ///
@@ -138,57 +140,97 @@ impl ToggleInstance {
     /// Start answering requests on the `vuho-toggle` thread, forwarding each
     /// `toggle` to `commands` as [`DictationCommand::Toggle`].
     ///
+    /// The thread owns the listening socket, so when it exits — stopped, or
+    /// failed (see [`ToggleServer::failures`]) — the socket closes and
+    /// `vuho --toggle` gets [`OsError::NotRunning`] at once.
+    ///
     /// # Errors
     ///
     /// [`OsError::ToggleIo`] if the thread cannot be spawned.
     pub fn serve(self, commands: &Sender<DictationCommand>) -> Result<ToggleServer, OsError> {
         let Self { listener, claim } = self;
-        let listener = Arc::new(listener);
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_listener = Arc::clone(&listener);
-        let (thread_stop, commands) = (Arc::clone(&stop), commands.clone());
+        let (stop, stop_requested) = bounded::<Never>(0);
+        let (failed, failures) = bounded(1);
+        let commands = commands.clone();
+        let context = format!("accept on {}", claim.socket_path.display());
         let worker = std::thread::Builder::new()
             .name("vuho-toggle".into())
-            .spawn(move || accept_loop(&thread_listener, &commands, &thread_stop))
+            .spawn(move || {
+                let served = accept_loop(&listener, &commands, &stop_requested, context);
+                // Close the socket before reporting, so a client that reacts
+                // to the report already gets `NotRunning`.
+                drop(listener);
+                if let Err(e) = served {
+                    log::error!("toggle: no longer answering vuho --toggle: {e}");
+                    if failed.send(e).is_err() {
+                        log::debug!("toggle: nobody watches the failure channel any more");
+                    }
+                }
+            })
             .map_err(io_error("spawn the vuho-toggle thread".into()))?;
         Ok(ToggleServer {
-            stop,
-            worker: Some(worker),
-            _listener: listener,
+            running: Some(Running { stop, worker }),
+            failures,
             claim,
         })
     }
 }
 
+/// Never sent: the stop signal is the sender's drop, which the thread sees
+/// as a disconnect.
+enum Never {}
+
+/// The live `vuho-toggle` thread and the sender whose drop stops it.
+struct Running {
+    stop: Sender<Never>,
+    worker: JoinHandle<()>,
+}
+
 /// The single instance, answering `vuho --toggle` requests on its own
-/// thread until [`Self::stop`] or drop.
+/// thread until [`Self::stop`], drop, or a failure it reports on
+/// [`Self::failures`].
 ///
-/// After `stop()` it no longer answers but still holds the lock and the
-/// socket path until dropped; it cannot be restarted (claim a new
-/// [`ToggleInstance`] after dropping it).
+/// After the thread exits, for whatever reason, the socket is closed and
+/// requests get [`OsError::NotRunning`], but the server still holds the
+/// lock and the socket path until dropped. It cannot be restarted (claim a
+/// new [`ToggleInstance`] after dropping it).
 pub struct ToggleServer {
-    stop: Arc<AtomicBool>,
-    worker: Option<JoinHandle<()>>,
-    /// Shared with the thread and kept open here until drop, so the
-    /// wake-up connection in [`Self::stop`] always lands in the backlog —
-    /// even when the thread has already returned on its own.
-    _listener: Arc<UnixListener>,
+    running: Option<Running>,
+    failures: Receiver<OsError>,
     claim: Claim,
 }
 
 impl ToggleServer {
-    /// Stop answering requests and join the thread. Idempotent.
+    /// Why the `vuho-toggle` thread stopped answering on its own:
+    /// [`OsError::ToggleCommandsClosed`], or [`OsError::ToggleIo`] for an
+    /// `accept` failure that retrying cannot fix. Receives at most one
+    /// error, then disconnects once the thread has exited; a thread ended by
+    /// [`Self::stop`] disconnects without sending. Clone it to select on it
+    /// from another thread.
+    #[must_use]
+    pub fn failures(&self) -> &Receiver<OsError> {
+        &self.failures
+    }
+
+    /// Stop answering requests and join the thread. Idempotent; also joins
+    /// a thread that already exited on its own.
     pub fn stop(&mut self) {
-        let Some(worker) = self.worker.take() else {
+        let Some(Running { stop, worker }) = self.running.take() else {
             return;
         };
-        self.stop.store(true, Ordering::SeqCst);
+        drop(stop);
         // `accept` blocks; one connection to our own socket wakes it, and
-        // the thread then sees the flag. The connect fails only if someone
-        // deleted the socket file, and then a join could block forever.
-        if let Err(e) = UnixStream::connect(&self.claim.socket_path) {
-            log::error!("toggle: cannot wake the vuho-toggle thread, leaving it detached: {e}");
-            return;
+        // the thread then sees the stop. A refused connection means the
+        // thread already closed the socket on its way out. Any other failure
+        // (say, the socket file was deleted) leaves no way to wake it, and a
+        // join could block forever.
+        match UnixStream::connect(&self.claim.socket_path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {}
+            Err(e) => {
+                log::error!("toggle: cannot wake the vuho-toggle thread, leaving it detached: {e}");
+                return;
+            }
         }
         if worker.join().is_err() {
             log::error!("toggle: the vuho-toggle thread panicked");
@@ -202,45 +244,109 @@ impl Drop for ToggleServer {
     }
 }
 
-/// Answer connections until stopped, the command channel closes, or
-/// `accept` itself fails.
-fn accept_loop(listener: &UnixListener, commands: &Sender<DictationCommand>, stop: &AtomicBool) {
-    for stream in listener.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            return;
+/// Answer connections until stopped (`Ok`), the command channel closes, or
+/// `accept` fails in a way retrying cannot fix.
+fn accept_loop(
+    listener: &UnixListener,
+    commands: &Sender<DictationCommand>,
+    stop: &Receiver<Never>,
+    context: String,
+) -> Result<(), OsError> {
+    loop {
+        let accepted = listener.accept();
+        if stop_requested(stop) {
+            return Ok(());
         }
-        let stream = match stream {
-            Ok(stream) => stream,
-            Err(e) => {
-                log::error!("toggle: accept failed, no longer answering vuho --toggle: {e}");
-                return;
-            }
+        let e = match accepted {
+            Ok((stream, _)) => match answer(&stream, commands) {
+                Answered::Served => continue,
+                Answered::CommandsClosed => return Err(OsError::ToggleCommandsClosed),
+            },
+            Err(e) => e,
         };
-        match answer(&stream, commands) {
-            Ok(Answered::Served) => {}
-            Ok(Answered::CommandsClosed) => {
-                log::warn!("toggle: the dictation command channel closed — stopping");
-                return;
+        match AcceptFailure::of(&e) {
+            AcceptFailure::Connection => log::debug!("toggle: accept: {e}"),
+            AcceptFailure::Resources => {
+                log::warn!("toggle: accept: {e} — retrying in {ACCEPT_RETRY_DELAY:?}");
+                if !matches!(
+                    stop.recv_timeout(ACCEPT_RETRY_DELAY),
+                    Err(RecvTimeoutError::Timeout)
+                ) {
+                    return Ok(());
+                }
             }
-            Err(e) => log::warn!("toggle: dropped a request: {e}"),
+            AcceptFailure::Fatal => return Err(io_error(context)(e)),
+        }
+    }
+}
+
+/// Whether [`ToggleServer::stop`] dropped the stop sender.
+fn stop_requested(stop: &Receiver<Never>) -> bool {
+    !matches!(stop.try_recv(), Err(TryRecvError::Empty))
+}
+
+/// How an `accept` error bears on the listener.
+#[derive(Debug, PartialEq, Eq)]
+enum AcceptFailure {
+    /// One connection failed (aborted by its client, or a signal
+    /// interrupted the call); accept the next one right away.
+    Connection,
+    /// The process or system is out of file descriptors or memory; this
+    /// clears up once some are released, so retry after a pause.
+    Resources,
+    /// The listener itself is broken (bad descriptor, not a socket, …).
+    Fatal,
+}
+
+impl AcceptFailure {
+    fn of(error: &std::io::Error) -> Self {
+        match error.raw_os_error() {
+            Some(libc::ECONNABORTED | libc::EINTR | libc::EPROTO) => Self::Connection,
+            Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM) => Self::Resources,
+            _ => Self::Fatal,
         }
     }
 }
 
 /// What answering one connection did to the server.
 enum Answered {
-    /// The request was answered; keep serving.
+    /// The connection was dealt with; keep serving.
     Served,
     /// Nothing receives dictation commands any more; stop serving.
     CommandsClosed,
 }
 
-/// Read one request line from `stream`, carry it out, write the reply.
-fn answer(stream: &UnixStream, commands: &Sender<DictationCommand>) -> std::io::Result<Answered> {
+/// Read one request from `stream`, carry it out, write the reply. Problems
+/// with this one connection are logged here and never stop the server.
+fn answer(stream: &UnixStream, commands: &Sender<DictationCommand>) -> Answered {
+    let request = match read_request(stream) {
+        Ok(Some(request)) => request,
+        Ok(None) => {
+            log::debug!("toggle: a client hung up without sending a request");
+            return Answered::Served;
+        }
+        Err(e) => {
+            log::warn!("toggle: dropped a request: {e}");
+            return Answered::Served;
+        }
+    };
+    let (reply, answered) = carry_out(&request, commands);
+    if let Err(e) = writeln!(&mut &*stream, "{reply}") {
+        log::warn!("toggle: handled {request:?}, but the reply did not reach the client: {e}");
+    }
+    answered
+}
+
+/// The request line, or `None` when the client sent nothing at all.
+fn read_request(stream: &UnixStream) -> std::io::Result<Option<String>> {
     stream.set_read_timeout(Some(PEER_TIMEOUT))?;
     stream.set_write_timeout(Some(PEER_TIMEOUT))?;
-    let request = read_line(stream)?;
-    let (reply, answered) = match request.as_str() {
+    read_line(stream)
+}
+
+/// Carry out `request`: the reply line and what it did to the server.
+fn carry_out(request: &str, commands: &Sender<DictationCommand>) -> (String, Answered) {
+    match request {
         REQUEST_TOGGLE => match commands.send(DictationCommand::Toggle) {
             Ok(()) => (REPLY_OK.to_owned(), Answered::Served),
             Err(_) => (
@@ -249,16 +355,15 @@ fn answer(stream: &UnixStream, commands: &Sender<DictationCommand>) -> std::io::
             ),
         },
         other => (format!("unknown request {other:?}"), Answered::Served),
-    };
-    writeln!(&mut &*stream, "{reply}")?;
-    Ok(answered)
+    }
 }
 
 /// One line from `stream`, without its newline; at most [`MAX_LINE`] bytes.
-fn read_line(stream: &UnixStream) -> std::io::Result<String> {
+/// `None` when the peer closed before sending a single byte.
+fn read_line(stream: &UnixStream) -> std::io::Result<Option<String>> {
     let mut line = String::new();
-    BufReader::new(stream.take(MAX_LINE)).read_line(&mut line)?;
-    Ok(line.trim_end_matches('\n').to_owned())
+    let read = BufReader::new(stream.take(MAX_LINE)).read_line(&mut line)?;
+    Ok((read > 0).then(|| line.trim_end_matches('\n').to_owned()))
 }
 
 /// Ask the instance whose socket lives in `dir` to toggle dictation, and
@@ -287,10 +392,10 @@ pub fn send_toggle(dir: &Path) -> Result<(), OsError> {
         .and_then(|()| stream.set_write_timeout(Some(PEER_TIMEOUT)))
         .and_then(|()| writeln!(&mut &stream, "{REQUEST_TOGGLE}"))
         .map_err(io_error(context()))?;
-    match read_line(&stream).map_err(io_error(context()))?.as_str() {
-        REPLY_OK => Ok(()),
-        "" => Err(OsError::ToggleRejected("hung up without answering".into())),
-        reply => Err(OsError::ToggleRejected(reply.to_owned())),
+    match read_line(&stream).map_err(io_error(context()))? {
+        Some(reply) if reply == REPLY_OK => Ok(()),
+        Some(reply) => Err(OsError::ToggleRejected(reply)),
+        None => Err(OsError::ToggleRejected("hung up without answering".into())),
     }
 }
 
@@ -382,7 +487,7 @@ mod tests {
         for request in ["lizard", "", "TOGGLE", "toggle extra"] {
             let mut stream = UnixStream::connect(dir.path().join(SOCKET_NAME)).unwrap();
             writeln!(stream, "{request}").unwrap();
-            let reply = read_line(&stream).unwrap();
+            let reply = read_line(&stream).unwrap().unwrap();
             assert!(
                 reply.starts_with("unknown request"),
                 "{request:?} → {reply:?}"
@@ -397,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_command_channel_is_reported_to_the_client() {
+    fn a_server_whose_command_channel_closed_reports_it_and_closes_its_socket() {
         let dir = tempfile::tempdir().unwrap();
         let (server, rx) = serving(dir.path());
         drop(rx);
@@ -405,7 +510,62 @@ mod tests {
             send_toggle(dir.path()),
             Err(OsError::ToggleRejected(reason)) if reason == "dictation is not running"
         ));
+        assert!(matches!(
+            server.failures().recv_timeout(DELIVERY_TIMEOUT),
+            Ok(OsError::ToggleCommandsClosed)
+        ));
+        assert!(matches!(
+            send_toggle(dir.path()),
+            Err(OsError::NotRunning(_))
+        ));
+        assert_eq!(
+            server.failures().recv_timeout(DELIVERY_TIMEOUT).err(),
+            Some(RecvTimeoutError::Disconnected),
+            "at most one failure, then the channel closes"
+        );
         drop(server);
+        ToggleInstance::claim(dir.path()).expect("lock released");
+    }
+
+    #[test]
+    fn a_stopped_server_reports_no_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut server, _rx) = serving(dir.path());
+        server.stop();
+        assert!(matches!(
+            server.failures().try_recv(),
+            Err(TryRecvError::Disconnected)
+        ));
+        server.stop();
+    }
+
+    #[test]
+    fn a_client_that_hangs_up_without_a_request_forwards_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_server, rx) = serving(dir.path());
+        drop(UnixStream::connect(dir.path().join(SOCKET_NAME)).unwrap());
+        send_toggle(dir.path()).expect("server still answers");
+        assert_eq!(
+            rx.recv_timeout(DELIVERY_TIMEOUT),
+            Ok(DictationCommand::Toggle)
+        );
+        assert!(rx.is_empty(), "the silent client forwarded nothing");
+    }
+
+    #[test]
+    fn only_a_broken_listener_ends_the_accept_loop() {
+        let of = |errno| AcceptFailure::of(&std::io::Error::from_raw_os_error(errno));
+        for errno in [libc::ECONNABORTED, libc::EINTR, libc::EPROTO] {
+            assert_eq!(of(errno), AcceptFailure::Connection, "errno {errno}");
+        }
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
+            assert_eq!(of(errno), AcceptFailure::Resources, "errno {errno}");
+        }
+        for errno in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK, 0, -1] {
+            assert_eq!(of(errno), AcceptFailure::Fatal, "errno {errno}");
+        }
+        let without_errno = std::io::Error::other("lizard");
+        assert_eq!(AcceptFailure::of(&without_errno), AcceptFailure::Fatal);
     }
 
     #[test]

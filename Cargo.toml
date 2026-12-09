@@ -99,6 +99,8 @@ roxmltree = "0.21"
 # service on its own thread; `async-io` (not the default `tokio`) is the
 # runtime zbus already runs on in this tree, so no second async runtime.
 ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+# errno classification (toggle accept retries) and poll(2) on clipboard pipes.
+libc = "0.2"
 
 [workspace.lints.clippy]
 all = { level = "warn" }

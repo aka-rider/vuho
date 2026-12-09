@@ -5,6 +5,7 @@
 mod clipboard;
 mod inject;
 mod language;
+mod sway;
 mod toggle;
 mod xkb_registry;
 

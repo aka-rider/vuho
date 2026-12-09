@@ -52,7 +52,6 @@ impl LanguageDetector {
 /// cache [`crate::cached_input_language`] reads.
 fn refresh_cached_language(mtm: MainThreadMarker) {
     let lang = LanguageDetector::current_input_language(mtm).ok();
-    log::info!("language watcher: keyboard language = {lang:?}");
     store_cached_language(lang);
 }
 
