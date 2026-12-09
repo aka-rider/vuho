@@ -15,7 +15,8 @@
 #
 # The source tarball is `git archive HEAD`, i.e. exactly the committed state —
 # what a tag points at. A dirty working tree is therefore refused instead of
-# being silently built without its changes: commit (or stash) first.
+# being silently built without its changes: commit (or stash) first. The check
+# runs on the host side; CI's checkout is clean by construction.
 
 set -euo pipefail
 
@@ -32,14 +33,13 @@ if [[ "$VERSION" == *-* ]]; then
   exit 1
 fi
 
-if [[ -n "$(git -C "$REPO" status --porcelain)" ]]; then
-  echo "error: working tree is dirty; the RPM is built from HEAD only. Commit or stash first." >&2
-  git -C "$REPO" status --short >&2
-  exit 1
-fi
-
 # Both podman and Docker (GitHub's `container:`) leave one of these markers.
 if [[ ! -e /run/.containerenv && ! -e /.dockerenv ]]; then
+  if [[ -n "$(git -C "$REPO" status --porcelain)" ]]; then
+    echo "error: working tree is dirty; the RPM is built from HEAD only. Commit or stash first." >&2
+    git -C "$REPO" status --short >&2
+    exit 1
+  fi
   exec podman run --rm \
     -v "$REPO:/src:Z" \
     -v vuho-rpm-cache:/cache \
@@ -57,10 +57,9 @@ TOPDIR="$(mktemp -d)"
 CACHE=/cache
 mkdir -p "$CACHE" "$REPO/dist"
 
+dnf -y install rpm-build rpmdevtools dnf-plugins-core git
 # The container runs as a different uid than the checkout's owner.
 git config --global --add safe.directory "$REPO"
-
-dnf -y install rpm-build rpmdevtools dnf-plugins-core git
 dnf -y builddep "$SPEC" --define "vuho_version $VERSION"
 
 mkdir -p "$TOPDIR/SOURCES"
