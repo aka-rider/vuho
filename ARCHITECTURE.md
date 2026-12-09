@@ -8,7 +8,7 @@
 
 Vuho is a local-first, fully-private WisprFlow-style dictation app for Apple Silicon macOS
 (ANE + Metal) and, since ADR-024, a second platform, Linux (Sway/Wayland first), whose STT
-engine exists today and whose desktop integration does not yet. **This document's early ADRs (001, 003, 005, 010) describe the original
+engine, OS integration and UI build today (ADR-024 and its WP4 amendment) but have not yet run on a live compositor. **This document's early ADRs (001, 003, 005, 010) describe the original
 architecture: Rust `TranscriptionEngine` → `libloading` → a Swift dylib → WhisperKit → CoreML.**
 That architecture was built, then torn out and replaced with a pure-Rust stack — `cpal`
 audio capture, a hand-rolled Parakeet-TDT decoder over native CoreML (`objc2-core-ml`), no
@@ -104,8 +104,8 @@ quality risk, reimplementing the one hard thing WhisperKit already solves.
 
 ### ADR-002 — macOS OS-integration lives in Rust via `objc2`, not Swift, not `arboard`
 
-**Status:** Accepted. *(Amended by ADR-024: this is the macOS integration only. Linux will get its own
-integration, not yet built, behind the same compile-time fork; nothing here changes for macOS.)*
+**Status:** Accepted. *(Amended by ADR-024: this is the macOS integration only. Linux has its own
+integration (`vuho-os-integration/src/linux/`) behind the same compile-time fork; nothing here changes for macOS.)*
 
 **Decision:** Global hotkey, text injection (NSPasteboard + CGEvent Cmd→V), and TIS
 keyboard-language detection are implemented in Rust using the `objc2` family

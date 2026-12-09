@@ -37,8 +37,9 @@ devbox run -- cargo run --release -p test-stt-ffi   # prints PASS
 devbox run -- cargo test -p vuho-stt-engine
 ```
 
-Only the crates in CI's Linux job build there (speech engine, model download, audio, settings,
-text post-processing); the UI is macOS-only for now. Models are stored under
+Every crate builds there, including the UI (`devbox run -- cargo build --release -p vuho-ui`): a
+layer-shell panel, a tray icon, and `vuho --toggle` to bind to a Sway key. It has not yet run on a
+live compositor. Models are stored under
 `$XDG_DATA_HOME/vuho/models` (else `~/.local/share/vuho/models`).
 
 ## Why not built-in?
