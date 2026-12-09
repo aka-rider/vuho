@@ -61,12 +61,17 @@ pub fn cached_input_language() -> Option<String> {
 }
 
 /// Replace the cached keyboard language. Called only by the OS watcher —
-/// the single producer of this fact (CONSTITUTION rule 2).
+/// the single producer of this fact (CONSTITUTION rule 2). Logs changes
+/// only: Sway sends one layout event per keyboard device for a single
+/// switch, which would otherwise log the same language once per device.
 pub(crate) fn store_cached_language(lang: Option<String>) {
-    log::info!("language watcher: keyboard language = {lang:?}");
-    *CACHED_LANGUAGE
+    let mut cached = CACHED_LANGUAGE
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = lang;
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *cached != lang {
+        log::info!("language watcher: keyboard language = {lang:?}");
+        *cached = lang;
+    }
 }
 
 #[cfg(test)]

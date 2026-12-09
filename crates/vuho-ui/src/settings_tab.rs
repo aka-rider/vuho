@@ -173,7 +173,17 @@ impl SettingsTab {
         for (ix, model) in models.iter().enumerate() {
             card = card.child(self.render_model_list_row(model, ix, model.id == selected, cx));
         }
-        self.append_engine_state(card, engine, &selected, cx)
+        // The engine only loads once the selected model is on disk; until
+        // then its row already says what is missing, and an engine line
+        // ("Warming up…") would claim work that is not happening.
+        let selected_ready = models
+            .iter()
+            .any(|model| model.id == selected && model.status == ModelStatus::Ready);
+        if selected_ready {
+            self.append_engine_state(card, engine, &selected, cx)
+        } else {
+            card
+        }
     }
 
     /// The model combobox (WP9.S2): the selected model's display name, and
