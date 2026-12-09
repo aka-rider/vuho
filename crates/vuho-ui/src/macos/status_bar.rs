@@ -11,7 +11,7 @@
 //! right-click/control-click pops a menu) with a Start/Stop toggle ·
 //! "Open Vuho" · Quit menu, driven by [`sync`] from the caller's
 //! `StatusModel` `Entity`:
-//! - **Permissions/relaunch blocked** (`main.rs`'s gate path): `install`
+//! - **Permissions/relaunch blocked** (`app.rs`'s gate path): `install`
 //!   is called with `cmd_tx: None` — there is no dictation session yet, so
 //!   the toggle item is a no-op (and, via `sync`, disabled — see
 //!   `CompositeStatus::toggle_enabled`); "Open Vuho" still opens the panel
@@ -52,67 +52,32 @@ use objc2_app_kit::{
 use objc2_foundation::NSString;
 use vuho_domain::DictationCommand;
 
+use super::main_queue;
 use crate::app_state::UiCommand;
-use crate::app_status::CompositeStatus;
-use crate::main_queue;
+use crate::app_status::{CompositeStatus, TrayIcon};
 
-// ── TrayIcon (the one data-driven icon mapping — CONSTITUTION rule 26) ────
+// ── SF Symbols for each `TrayIcon` ──────────────────────────────────────
 
-/// Every icon the tray button can show, across every [`CompositeStatus`].
-/// One enum, one mapping ([`TrayIcon::from_composite`]), instead of ad hoc
-/// symbol-name literals scattered across call sites.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TrayIcon {
-    /// Engine ready, not recording — [`CompositeStatus::Ready`].
-    Idle,
-    /// A dictation session is in progress — [`CompositeStatus::Recording`].
-    Recording,
-    /// Everything else: permissions/relaunch/model/engine states that need
-    /// the user's attention before dictation can start.
-    Maintenance,
-}
-
-impl TrayIcon {
-    /// Map a [`CompositeStatus`] to the icon it implies — total over every
-    /// variant by construction (`Ready`/`Recording` are named explicitly,
-    /// everything else falls through to `Maintenance`).
-    fn from_composite(status: &CompositeStatus) -> Self {
-        match status {
-            CompositeStatus::Ready => TrayIcon::Idle,
-            CompositeStatus::Recording => TrayIcon::Recording,
-            CompositeStatus::PermissionsMissing
-            | CompositeStatus::RelaunchRequired
-            | CompositeStatus::ModelMissing
-            | CompositeStatus::Downloading(_)
-            | CompositeStatus::Verifying
-            | CompositeStatus::EngineFailed
-            | CompositeStatus::EngineLoading => TrayIcon::Maintenance,
-        }
-    }
-
-    /// SF Symbol names to try, in preference order — the first one macOS
-    /// actually has wins. Availability verified against the OS symbol
-    /// catalog for this app's floor (macOS 14.0): `waveform.badge.mic`
-    /// exists from 14.0 (do **not** use `waveform.badge.microphone`,
-    /// that's 15.0+); `waveform.badge.exclamationmark` is 12.0+.
-    fn symbol_names(self) -> &'static [&'static str] {
-        match self {
-            TrayIcon::Idle => &["waveform"],
-            TrayIcon::Recording => &["waveform.badge.mic", "record.circle", "waveform"],
-            TrayIcon::Maintenance => {
-                &["waveform.badge.exclamationmark", "exclamationmark.triangle"]
-            }
-        }
+/// SF Symbol names to try for `icon`, in preference order — the first one
+/// macOS actually has wins. Availability verified against the OS symbol
+/// catalog for this app's floor (macOS 14.0): `waveform.badge.mic`
+/// exists from 14.0 (do **not** use `waveform.badge.microphone`,
+/// that's 15.0+); `waveform.badge.exclamationmark` is 12.0+.
+fn symbol_names(icon: TrayIcon) -> &'static [&'static str] {
+    match icon {
+        TrayIcon::Idle => &["waveform"],
+        TrayIcon::Recording => &["waveform.badge.mic", "record.circle", "waveform"],
+        TrayIcon::Maintenance => &["waveform.badge.exclamationmark", "exclamationmark.triangle"],
     }
 }
 
-/// Apply `icon` to `button`: try each of [`TrayIcon::symbol_names`] in order,
+/// Apply `icon` to `button`: try each of [`symbol_names`] in order,
 /// first `Some` wins, `setTemplate(true)`'d; `log::warn!` when a preferred
 /// name failed and a fallback was used. Falls back to a plain-text title if
 /// every name in the chain is unavailable (matches the old
 /// [`configure_status_button`] behavior for a fully failed image lookup).
 fn apply_icon(button: &NSStatusBarButton, icon: TrayIcon) {
-    let names = icon.symbol_names();
+    let names = symbol_names(icon);
     for (index, name) in names.iter().enumerate() {
         if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str(name),
@@ -141,7 +106,7 @@ fn apply_icon(button: &NSStatusBarButton, icon: TrayIcon) {
 
 /// Instance variables for the status-item delegate. `cmd_tx` is `None`
 /// while every dictation command would be meaningless — the
-/// permissions/relaunch-blocked startup path (`main.rs`) — in which case
+/// permissions/relaunch-blocked startup path (`app.rs`) — in which case
 /// `toggle_listening:` is a no-op (the toggle item is also disabled via
 /// `sync`'s `CompositeStatus::toggle_enabled`, so this is a defensive
 /// second line, not the primary guard).
@@ -265,7 +230,7 @@ thread_local! {
 /// Start/Stop toggle · "Open Vuho" · Quit menu.
 ///
 /// Must be called on the main thread (from the GPUI `run` closure), exactly
-/// once per process — both `main.rs` entry paths (permissions/relaunch
+/// once per process — both `app.rs` entry paths (permissions/relaunch
 /// blocked, and production) call this, never [`install`] a second time.
 /// `cmd_tx` is `None` on the blocked path (no dictation session exists yet —
 /// the toggle no-ops, see [`DelegateIvars`]) and `Some(..)` in production,
@@ -483,7 +448,7 @@ pub(crate) fn sync(status: &CompositeStatus) {
     toggle_item.setTitle(&NSString::from_str(&status.menu_title()));
     toggle_item.setEnabled(status.toggle_enabled());
 
-    let icon = TrayIcon::from_composite(status);
+    let icon = status.tray_icon();
     if cached_icon != Some(icon) {
         apply_icon(&button, icon);
         STATE.with(|s| {
@@ -498,40 +463,11 @@ pub(crate) fn sync(status: &CompositeStatus) {
 mod tests {
     use super::*;
 
-    /// Every [`CompositeStatus`] variant, one of each — mirrors
-    /// `app_status.rs`'s own exhaustive-coverage tests.
-    fn all_composite_statuses() -> [CompositeStatus; 9] {
-        [
-            CompositeStatus::PermissionsMissing,
-            CompositeStatus::RelaunchRequired,
-            CompositeStatus::ModelMissing,
-            CompositeStatus::Downloading(43),
-            CompositeStatus::Verifying,
-            CompositeStatus::EngineFailed,
-            CompositeStatus::EngineLoading,
-            CompositeStatus::Recording,
-            CompositeStatus::Ready,
-        ]
-    }
-
-    #[test]
-    fn tray_icon_mapping_is_total_and_matches_the_documented_priority() {
-        for status in all_composite_statuses() {
-            let icon = TrayIcon::from_composite(&status);
-            let expected = match status {
-                CompositeStatus::Ready => TrayIcon::Idle,
-                CompositeStatus::Recording => TrayIcon::Recording,
-                _ => TrayIcon::Maintenance,
-            };
-            assert_eq!(icon, expected, "mismatch for {status:?}");
-        }
-    }
-
     #[test]
     fn every_tray_icon_has_at_least_one_symbol_name() {
         for icon in [TrayIcon::Idle, TrayIcon::Recording, TrayIcon::Maintenance] {
             assert!(
-                !icon.symbol_names().is_empty(),
+                !symbol_names(icon).is_empty(),
                 "{icon:?} has no symbol names to try"
             );
         }
@@ -544,14 +480,14 @@ mod tests {
         // name) — `Recording`'s chain must terminate there too, so a
         // completely unavailable preferred name never leaves the button
         // with no image at all.
-        assert_eq!(TrayIcon::Recording.symbol_names().last(), Some(&"waveform"));
+        assert_eq!(symbol_names(TrayIcon::Recording).last(), Some(&"waveform"));
         // F13: `Maintenance`'s chain doesn't end in `waveform` — it ends in
-        // `exclamationmark.triangle`, documented (`TrayIcon::symbol_names`)
-        // as 12.0+ and thus safe on this app's 14.0 floor too. Pinning its
-        // exact name here catches an accidental reorder/typo the same way
-        // the `Recording` assertion above does.
+        // `exclamationmark.triangle`, documented (`symbol_names`) as 12.0+
+        // and thus safe on this app's 14.0 floor too. Pinning its exact
+        // name here catches an accidental reorder/typo the same way the
+        // `Recording` assertion above does.
         assert_eq!(
-            TrayIcon::Maintenance.symbol_names().last(),
+            symbol_names(TrayIcon::Maintenance).last(),
             Some(&"exclamationmark.triangle")
         );
     }

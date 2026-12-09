@@ -14,9 +14,9 @@
 
 use gpui::SharedString;
 use vuho_domain::ModelStatus;
-use vuho_settings::HotkeySetting;
 
-use crate::readiness::{self, Access, Permission};
+use crate::platform::{Access, Permission, Trigger};
+use crate::readiness;
 
 /// STT engine warmup state (`wiring::load_engine_and_session`'s outcome),
 /// mirrored here so `StatusModel` doesn't need a reference to the engine
@@ -32,17 +32,19 @@ pub(crate) enum EngineState {
     Failed(String),
 }
 
-/// Whether the configured global hotkey is actually listening.
+/// Whether the configured dictation trigger is actually listening.
 ///
-/// A `HotkeyListener` can fail to (re)start — e.g. the settings window
-/// live-rebinds it (`stop()` + `start()`) and the new chord's `CGEventTap`
-/// setup fails — leaving dictation reachable only via the menu-bar toggle.
-/// Carries the `HotkeySetting` in both arms so [`StatusModel::idle_headline`]
-/// always has the preset to render, whether or not the tap is actually live.
+/// The trigger is per OS ([`Trigger`]): on macOS a `HotkeyListener` preset,
+/// which can fail to (re)start — e.g. the settings window live-rebinds it
+/// (`stop()` + `start()`) and the new chord's `CGEventTap` setup fails; on
+/// Linux the `vuho --toggle` socket server, which can fail to start serving.
+/// Either way dictation stays reachable via the tray toggle. Carries the
+/// trigger in both arms so [`StatusModel::idle_headline`] always has its
+/// label to render, whether or not it is actually live.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HotkeyState {
-    Active(HotkeySetting),
-    Failed(HotkeySetting),
+    Active(Trigger),
+    Failed(Trigger),
 }
 
 /// The single source of truth for app state — feeds the tray icon/menu, the
@@ -68,32 +70,32 @@ pub(crate) struct StatusModel {
     pub recording: bool,
     pub hotkey: HotkeyState,
     /// Every permission still missing, each with its live [`Access`] —
-    /// derived exclusively by `readiness::missing_permissions()` (F6).
+    /// derived exclusively by `platform::missing_permissions()` (F6).
     /// Three writer *sites*, one derivation (G7 added the second of them):
-    /// `main.rs`'s `run_gate_blocked` one-time gate-path seed (writes
-    /// `readiness::missing_permissions()` inline — it runs before the panel
+    /// `macos::app`'s `run_gate_blocked` one-time gate-path seed (writes
+    /// `missing_permissions()` inline — it runs before the panel
     /// exists, so it can't call the shared helper below), and
     /// `crate::panel`'s `show` (a synchronous seed on every explicit panel
     /// open, through the private `refresh_permissions_missing` helper) and
     /// `start_permissions_poll` (that same helper, on every tick) — the
     /// latter two are the same derivation by construction, so they can
     /// never disagree in shape with each other, and all three read the
-    /// identical `readiness::missing_permissions()` call. The seeds exist
+    /// identical `platform::missing_permissions()` call. The seeds exist
     /// only so a Settings-tab-showing first paint — the tray's, via
-    /// `run_gate_blocked` (`main.rs`), or the panel's own, via `show`
+    /// `run_gate_blocked` (`macos::app`), or the panel's own, via `show`
     /// (G7) — never renders one visibly wrong frame from a field the async
     /// poll hasn't had a chance to write to yet (`launch_blocked` true with
     /// an empty `permissions_missing` derives
     /// [`CompositeStatus::RelaunchRequired`], not
     /// [`CompositeStatus::PermissionsMissing`]); every write after a seed is
     /// the poll's alone. `settings_tab.rs`'s permission rows render purely
-    /// from this field (plus [`Permission::ALL`] for the granted rows) —
+    /// from this field (plus `Permission::ALL` for the granted rows) —
     /// never a fresh `Permission::access()` call at render time, which used
     /// to race the poll's own 500 ms tick.
     pub permissions_missing: Vec<(Permission, Access)>,
     /// `true` when the app started on the permission-gate path — a relaunch
     /// is required after granting for the new process identity to carry
-    /// the TCC grant (see `readiness.rs`'s module doc comment).
+    /// the TCC grant (see `macos::permission`).
     pub launch_blocked: bool,
     /// Surfaced as a warning banner at the top of the Settings tab
     /// (`crate::settings_tab::SettingsTab::render`) when the persisted
@@ -247,9 +249,9 @@ fn engine_failed_headline(engine: &EngineState) -> (SharedString, Option<SharedS
 }
 
 /// [`CompositeStatus::Ready`]'s headline: an inactive-hotkey warning, or
-/// "press `<label>` to dictate" with the label read from the existing
-/// [`HotkeySetting::label`] source (`hotkey_presets.rs` renders the same
-/// presets) — never hardcoded, since the preset is user-configurable.
+/// "press `<label>` to dictate" with the label read from the carried
+/// [`Trigger`] — never hardcoded, since the macOS preset is
+/// user-configurable.
 fn ready_headline(hotkey: HotkeyState) -> (SharedString, Option<SharedString>) {
     match hotkey {
         HotkeyState::Failed(_) => (
@@ -263,7 +265,40 @@ fn ready_headline(hotkey: HotkeyState) -> (SharedString, Option<SharedString>) {
     }
 }
 
+/// Every icon the tray can show, across every [`CompositeStatus`] — one
+/// enum, one mapping ([`CompositeStatus::tray_icon`]), shared by both OS
+/// trays (CONSTITUTION rule 26); each tray maps a variant to its own image
+/// (SF Symbols on macOS, freedesktop icon names on Linux).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayIcon {
+    /// Engine ready, not recording — [`CompositeStatus::Ready`].
+    Idle,
+    /// A dictation session is in progress — [`CompositeStatus::Recording`].
+    Recording,
+    /// Everything else: permissions/relaunch/model/engine states that need
+    /// the user's attention before dictation can start.
+    Maintenance,
+}
+
 impl CompositeStatus {
+    /// The icon this state implies — total over every variant by
+    /// construction (`Ready`/`Recording` are named explicitly, everything
+    /// else falls through to `Maintenance`).
+    #[must_use]
+    pub(crate) fn tray_icon(&self) -> TrayIcon {
+        match self {
+            CompositeStatus::Ready => TrayIcon::Idle,
+            CompositeStatus::Recording => TrayIcon::Recording,
+            CompositeStatus::PermissionsMissing
+            | CompositeStatus::RelaunchRequired
+            | CompositeStatus::ModelMissing
+            | CompositeStatus::Downloading(_)
+            | CompositeStatus::Verifying
+            | CompositeStatus::EngineFailed
+            | CompositeStatus::EngineLoading => TrayIcon::Maintenance,
+        }
+    }
+
     /// The tray menu-item title for this composite state — subsumes
     /// `status_bar::AppStatus::title()`; wording reused verbatim where an
     /// equivalent `AppStatus` variant exists so the menu text doesn't churn
@@ -317,7 +352,7 @@ mod tests {
             models: Vec::new(),
             engine: EngineState::Ready,
             recording: false,
-            hotkey: HotkeyState::Active(HotkeySetting::CapsLock),
+            hotkey: HotkeyState::Active(Trigger::default()),
             permissions_missing: Vec::new(),
             launch_blocked: false,
             settings_load_warning: None,
@@ -331,6 +366,7 @@ mod tests {
     /// `CompositeStatus`'s own doc comment) — the Stop control must stay
     /// reachable no matter what else is going on.
     #[test]
+    #[cfg(target_os = "macos")]
     fn recording_outranks_every_other_state() {
         let mut model = base_model();
         model.recording = true;
@@ -344,6 +380,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn permissions_missing_outranks_relaunch_model_and_engine() {
         let mut model = base_model();
         model.permissions_missing = vec![(Permission::Microphone, Access::Denied)];
@@ -372,6 +409,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn launch_blocked_with_permissions_missing_is_still_permissions_missing() {
         let mut model = base_model();
         model.launch_blocked = true;
@@ -500,6 +538,31 @@ mod tests {
         assert_eq!(base_model().composite(), CompositeStatus::Ready);
     }
 
+    // ── tray_icon() ─────────────────────────────────────────────────────
+
+    #[test]
+    fn tray_icon_mapping_is_total_and_matches_the_documented_priority() {
+        let all = [
+            CompositeStatus::PermissionsMissing,
+            CompositeStatus::RelaunchRequired,
+            CompositeStatus::ModelMissing,
+            CompositeStatus::Downloading(43),
+            CompositeStatus::Verifying,
+            CompositeStatus::EngineFailed,
+            CompositeStatus::EngineLoading,
+            CompositeStatus::Recording,
+            CompositeStatus::Ready,
+        ];
+        for status in all {
+            let expected = match status {
+                CompositeStatus::Ready => TrayIcon::Idle,
+                CompositeStatus::Recording => TrayIcon::Recording,
+                _ => TrayIcon::Maintenance,
+            };
+            assert_eq!(status.tray_icon(), expected, "mismatch for {status:?}");
+        }
+    }
+
     // ── menu_title() ────────────────────────────────────────────────────
 
     #[test]
@@ -572,7 +635,7 @@ mod tests {
     #[test]
     fn idle_headline_hotkey_failed() {
         let mut model = base_model();
-        model.hotkey = HotkeyState::Failed(HotkeySetting::CapsLock);
+        model.hotkey = HotkeyState::Failed(Trigger::default());
         let (headline, sub) = model.idle_headline();
         assert!(headline.contains("Hotkey inactive"));
         assert!(headline.contains("Settings"));
@@ -580,7 +643,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn idle_headline_ready_uses_the_configured_preset_label_not_a_hardcoded_one() {
+        use vuho_settings::HotkeySetting;
+
         let mut model = base_model();
         model.hotkey = HotkeyState::Active(HotkeySetting::ControlOptionSpace);
         let (headline, _) = model.idle_headline();
@@ -592,6 +658,18 @@ mod tests {
         assert!(
             !headline.contains("CapsLock"),
             "headline must not hardcode a different preset's label: {headline:?}"
+        );
+    }
+
+    /// Linux has no hotkey preset: the trigger is whatever key the user
+    /// bound to `vuho --toggle`, and the headline must say so.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn idle_headline_ready_names_the_toggle_command() {
+        let (headline, _) = base_model().idle_headline();
+        assert!(
+            headline.contains("vuho --toggle"),
+            "headline must name the toggle command: {headline:?}"
         );
     }
 

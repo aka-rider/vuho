@@ -1,4 +1,6 @@
-//! `NSWindow` configuration via raw `msg_send!` surgery.
+//! `NSWindow` configuration via raw `msg_send!` surgery — the macOS panel
+//! surface (`crate::platform::surface`; Linux's counterpart is a
+//! layer-shell surface, `crate::linux::surface`, with the same functions).
 //!
 //! All reach-through to macOS `NSWindow` is isolated here. Every function
 //! guards against `None` handles and logs a warning instead of panicking.
@@ -19,7 +21,7 @@
 //! the `NSPanel` mechanism that accepts clicks on the tab strip, dropdowns,
 //! and buttons without ever becoming the key window. No control in the
 //! panel takes text input (`SettingsTab` is dropdowns and buttons only), so
-//! nothing legitimately needs key status; `main.rs`'s Esc/⌘, keybindings
+//! nothing legitimately needs key status; `app.rs`'s Esc/⌘, keybindings
 //! consequently stop firing while the panel isn't key, a known and accepted
 //! gap (`TODO.md`).
 //!
@@ -42,7 +44,7 @@
 
 use std::cell::RefCell;
 
-use gpui::{Bounds, Pixels, Window};
+use gpui::{AnyElement, Bounds, Pixels, Window, WindowKind};
 use objc2::ffi::{NSInteger, NSUInteger};
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -50,7 +52,7 @@ use objc2::runtime::AnyObject;
 use objc2_foundation::NSRect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::main_queue;
+use super::main_queue;
 
 thread_local! {
     /// Main-thread-only storage for the panel's `NSWindow`, retained once at
@@ -73,6 +75,18 @@ const OVERLAY_LEVEL: i64 = 1000;
 /// Collection behavior bits (matching `NSWindowCollectionBehavior`).
 const COLLECTION_CAN_JOIN_ALL_SPACES: NSUInteger = 1 << 8;
 const COLLECTION_FULL_SCREEN_AUXILIARY: NSUInteger = 1 << 9;
+
+/// The panel's window kind: a `PopUp` — a non-activating `NSPanel`.
+pub(crate) fn window_kind() -> WindowKind {
+    WindowKind::PopUp
+}
+
+/// The panel's content as painted: unconditionally `content`. `AppKit`
+/// hides the panel by ordering its window out ([`order_out`]), so what it
+/// paints while hidden is never seen.
+pub(crate) fn visible(_shown: bool, content: AnyElement) -> AnyElement {
+    content
+}
 
 /// Apply all `NSWindow` overrides required for the panel (ADR-006, ADR-021).
 ///
@@ -138,21 +152,25 @@ fn defer_on_window(f: impl FnOnce(&AnyObject) + Send + 'static) {
     });
 }
 
-/// Show the overlay window (objc2 `orderFront:`).
-pub(crate) fn order_front() {
+/// Show the overlay window (objc2 `orderFront:`). `_window` is unused: the
+/// `NSWindow` retained at [`apply_window_config`] time is the target (see
+/// the module doc's deferred-surgery note).
+pub(crate) fn order_front(_window: &mut Window) {
     defer_on_window(|ns_window| unsafe {
         let _: () = msg_send![ns_window, orderFront: std::ptr::null_mut::<AnyObject>()];
     });
 }
 
-/// Hide the overlay window (objc2 `orderOut:`).
-pub(crate) fn order_out() {
+/// Hide the overlay window (objc2 `orderOut:`). `_window` is unused, as in
+/// [`order_front`].
+pub(crate) fn order_out(_window: &mut Window) {
     defer_on_window(|ns_window| unsafe {
         let _: () = msg_send![ns_window, orderOut: std::ptr::null_mut::<AnyObject>()];
     });
 }
 
 /// Move and resize the window in one atomic `setFrame:display:` call.
+/// `_window` is unused, as in [`order_front`].
 ///
 /// `bounds` is in GPUI's coordinate space: top-left origin, relative to the
 /// *primary* display (the same space `Window::bounds()` reads back, and the
@@ -180,7 +198,7 @@ pub(crate) fn order_out() {
 /// against the wrong screen on a multi-monitor setup silently reinterprets
 /// `bounds` in that screen's coordinate space, placing the window offset or
 /// off-screen.
-pub(crate) fn set_frame(bounds: Bounds<Pixels>) {
+pub(crate) fn set_frame(_window: &mut Window, bounds: Bounds<Pixels>) {
     let Some(mtm) = objc2::MainThreadMarker::new() else {
         log::warn!("window_config: set_frame called off the main thread");
         return;

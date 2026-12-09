@@ -1,54 +1,56 @@
-//! The Settings tab view: microphone/hotkey dropdowns, permission rows, and
-//! speech-model provisioning — the panel's (`crate::panel::PanelRoot`)
-//! Settings tab, and (before launch permissions are all granted) the panel
+//! The Settings tab view: speech-model provisioning, the microphone
+//! dropdown, and the OS's own rows — the panel's (`crate::panel::PanelRoot`)
+//! Settings tab. On macOS the OS rows are the permission rows and the hotkey
+//! dropdown, and (before launch permissions are all granted) the panel
 //! opened on this tab *is* the permission gate (ARCHITECTURE.md ADR-021,
-//! amending ADR-016).
+//! amending ADR-016); on Linux they are the `vuho --toggle` binding hint
+//! alone (ADR-024). Each OS's rows live in this module's `macos`/`linux`
+//! child, the one place this view forks.
 //!
 //! Reads [`crate::app_status::StatusModel`] for everything status-shaped
 //! (model/engine/permissions/hotkey/launch-blocked/settings-load-warning) —
 //! this view never re-derives that state itself (e.g. it never calls
-//! `readiness::missing_permissions()` directly) — and reads
+//! `missing_permissions()` directly) — and reads
 //! [`vuho_settings::SettingsStore`] fresh on every render for the persisted
 //! microphone/hotkey choice.
 //!
 //! Every side-effecting action is constructor-injected (CONSTITUTION rule
 //! 5): the Download/Retry button sends on the `provision_tx` passed into
-//! [`SettingsTab::new`], and the live hotkey listener arrives via
-//! [`SettingsTab::connect_hotkey`] — this view never reaches through a
+//! [`SettingsTab::new`], and (macOS) the live hotkey listener arrives via
+//! `SettingsTab::connect_hotkey` — this view never reaches through a
 //! process-lifetime global to get either.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
 use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 use gpui::{
     div, prelude::*, px, Context, Div, Entity, Hsla, IntoElement, Render, SharedString, Window,
 };
-use vuho_domain::{DictationCommand, ModelStatus};
+use vuho_domain::ModelStatus;
 use vuho_model_fetch::{ModelAvailability, Support};
 use vuho_model_paths::{Backend, ModelSource, Os};
-use vuho_os_integration::HotkeyListener;
-use vuho_settings::{HotkeySetting, SettingsStore};
+use vuho_settings::SettingsStore;
 
-use crate::app_status::{EngineState, HotkeyState, StatusModel};
+use crate::app_status::{EngineState, StatusModel};
 use crate::controls;
-use crate::hotkey_presets;
-use crate::permissions;
-use crate::readiness::{self, Access, Permission};
+use crate::readiness;
 use crate::theme;
 use crate::wiring::ProvisionCommand;
 
-/// A live, production-only hotkey listener + the command sender
-/// `HotkeyListener::start` requires — paired 1:1 by construction (F22).
-/// Before this type existed, the listener and its sender were two
-/// independently-`Option`al fields on [`SettingsTab`], which allowed a
-/// half-set state (a listener with no sender, or vice versa) that nothing
-/// ever legitimately produced — this makes that state unrepresentable.
-#[derive(Clone)]
-struct LiveHotkey {
-    listener: Rc<RefCell<HotkeyListener>>,
-    cmd_tx: Sender<DictationCommand>,
+/// The tab's dropdowns. At most one is open at a time: opening one closes
+/// whichever other was open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dropdown {
+    Microphone,
+    Model,
+    /// The hotkey preset list — macOS only; Linux has no presets to pick.
+    #[cfg(target_os = "macos")]
+    Hotkey,
 }
 
 /// The Settings tab's root view.
@@ -58,14 +60,24 @@ pub(crate) struct SettingsTab {
     provision_tx: Sender<ProvisionCommand>,
     /// `None` in gate mode / before production wiring — the hotkey dropdown
     /// still persists a selection then, it just can't live-rebind anything.
-    /// `Some` only via [`Self::connect_hotkey`], never at construction.
-    hotkey: Option<LiveHotkey>,
+    /// `Some` only via `Self::connect_hotkey`, never at construction.
+    #[cfg(target_os = "macos")]
+    hotkey: Option<macos::LiveHotkey>,
+    /// The `vuho --toggle` socket server — Linux's dictation trigger, held
+    /// here for the app's lifetime as macOS holds its hotkey listener.
+    /// `None` until `Self::connect_toggle_server`, and for good if serving
+    /// failed.
+    #[cfg(target_os = "linux")]
+    #[allow(
+        dead_code,
+        reason = "held only so the server lives as long as the app; nothing on Linux rebinds it"
+    )]
+    toggle_server: Option<vuho_os_integration::ToggleServer>,
     /// Input device names, snapshotted by [`Self::refresh_devices`] (called
     /// at construction and whenever the microphone dropdown opens).
     devices: Vec<String>,
-    mic_open: bool,
-    hotkey_open: bool,
-    model_open: bool,
+    /// The one open dropdown, if any.
+    open: Option<Dropdown>,
 }
 
 impl SettingsTab {
@@ -85,12 +97,21 @@ impl SettingsTab {
             status,
             settings,
             provision_tx,
+            #[cfg(target_os = "macos")]
             hotkey: None,
+            #[cfg(target_os = "linux")]
+            toggle_server: None,
             devices,
-            mic_open: false,
-            hotkey_open: false,
-            model_open: false,
+            open: None,
         }
+    }
+
+    /// Open `dropdown` (closing any other) or, if it is the open one, close
+    /// it. Returns whether it is now open.
+    fn toggle_dropdown(&mut self, dropdown: Dropdown) -> bool {
+        let opening = self.open != Some(dropdown);
+        self.open = opening.then_some(dropdown);
+        opening
     }
 
     /// Re-snapshot the input device list — called at construction and again
@@ -101,7 +122,7 @@ impl SettingsTab {
         cx.notify();
     }
 
-    /// Close both dropdowns without touching anything else (G6) — called by
+    /// Close every dropdown without touching anything else (G6) — called by
     /// `panel::hide_root` so dismissing the panel mid-selection doesn't
     /// silently leave a dropdown open, which would otherwise show a
     /// microphone list that's gone stale by the time the panel reopens
@@ -112,77 +133,16 @@ impl SettingsTab {
     /// any other `StatusModel`-driven repaint) already picks up the closed
     /// state.
     pub(crate) fn close_dropdowns(&mut self) {
-        self.mic_open = false;
-        self.hotkey_open = false;
-        self.model_open = false;
-    }
-
-    /// Connect a just-started production hotkey listener into this tab —
-    /// called once by `wiring::wire_production`, right after
-    /// `wiring::start_hotkey` succeeds, so the hotkey dropdown can
-    /// live-rebind it. Never called on the permissions/relaunch-blocked
-    /// startup path (`main.rs`) — `hotkey`/`cmd_tx` simply stay `None`
-    /// there, and [`Self::select_hotkey`] persists the choice without
-    /// rebinding anything.
-    pub(crate) fn connect_hotkey(
-        &mut self,
-        listener: Rc<RefCell<HotkeyListener>>,
-        cmd_tx: Sender<DictationCommand>,
-    ) {
-        self.hotkey = Some(LiveHotkey { listener, cmd_tx });
+        self.open = None;
     }
 
     /// Persist the chosen microphone (`None` = system default) and close the
     /// dropdown. Applied at the *next* session start (ADR-013) —
     /// deliberately not live-rebound.
     fn select_microphone(&mut self, choice: Option<String>, cx: &mut Context<Self>) {
-        self.mic_open = false;
+        self.open = None;
         if let Err(e) = self.settings.update(|s| s.microphone = choice) {
             log::warn!("settings_tab: failed to save microphone setting: {e}");
-        }
-        cx.notify();
-    }
-
-    /// Persist the chosen hotkey preset, close the dropdown, and — when a
-    /// live listener was injected (production mode) — rebind it: `stop()`
-    /// then `start()` with the new config, prompting for Accessibility on
-    /// failure (`permissions::prompt_accessibility` is self-deferring, so no
-    /// deferral wrapper is needed here). Either way, the resulting
-    /// `HotkeyState` is written back into the shared `StatusModel` so the
-    /// tray/panel and this tab agree on whether the hotkey is actually
-    /// listening.
-    fn select_hotkey(&mut self, preset: HotkeySetting, cx: &mut Context<Self>) {
-        self.hotkey_open = false;
-
-        if let Err(e) = self.settings.update(|s| s.hotkey = preset) {
-            log::warn!("settings_tab: failed to save hotkey setting: {e}");
-        }
-
-        // Gate mode (no live listener injected): persist only, nothing to
-        // rebind or report back to `StatusModel`.
-        let Some(live) = self.hotkey.clone() else {
-            cx.notify();
-            return;
-        };
-
-        let start_result = {
-            let mut listener = live.listener.borrow_mut();
-            listener.stop();
-            listener.start(&live.cmd_tx, hotkey_presets::to_hotkey_config(preset))
-        };
-
-        let new_state = if start_result.is_ok() {
-            HotkeyState::Active(preset)
-        } else {
-            HotkeyState::Failed(preset)
-        };
-        self.status.update(cx, |model, cx| {
-            model.hotkey = new_state;
-            cx.notify();
-        });
-
-        if start_result.is_err() {
-            permissions::prompt_accessibility();
         }
         cx.notify();
     }
@@ -238,14 +198,12 @@ impl SettingsTab {
             theme::TEXT_PRIMARY,
             "settings-tab-model-dropdown",
             cx.listener(|view, _event, _window, cx| {
-                view.model_open = !view.model_open;
-                view.mic_open = false;
-                view.hotkey_open = false;
+                view.toggle_dropdown(Dropdown::Model);
                 cx.notify();
             }),
         ));
 
-        if self.model_open {
+        if self.open == Some(Dropdown::Model) {
             column = column.child(render_model_options(models, cx));
         }
         column
@@ -256,7 +214,7 @@ impl SettingsTab {
     /// settings write and the engine reload it implies — this view never
     /// half-applies a model switch by writing the setting itself.
     fn select_model(&mut self, id: String, cx: &mut Context<Self>) {
-        self.model_open = false;
+        self.open = None;
         let _ = self.provision_tx.send(ProvisionCommand::SelectModel(id));
         cx.notify();
     }
@@ -408,11 +366,7 @@ impl SettingsTab {
                 label_color,
                 "settings-tab-mic-dropdown",
                 cx.listener(|view, _event, _window, cx| {
-                    let opening = !view.mic_open;
-                    view.mic_open = opening;
-                    view.hotkey_open = false;
-                    view.model_open = false;
-                    if opening {
+                    if view.toggle_dropdown(Dropdown::Microphone) {
                         view.refresh_devices(cx);
                     } else {
                         cx.notify();
@@ -427,7 +381,7 @@ impl SettingsTab {
             ));
         }
 
-        if self.mic_open {
+        if self.open == Some(Dropdown::Microphone) {
             column = column.child(self.render_mic_options(&display, cx));
         }
 
@@ -472,94 +426,16 @@ impl SettingsTab {
         }
         options
     }
-
-    /// The hotkey row: label + dropdown over every [`HotkeySetting`] preset,
-    /// plus a persistent error row while the configured preset failed to
-    /// bind (`HotkeyState::Failed`).
-    fn render_hotkey_row(
-        &self,
-        hotkey_state: HotkeyState,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let mut column = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(theme::section_label("Hotkey"))
-            .child(controls::dropdown_button(
-                hotkey_label(hotkey_state),
-                theme::TEXT_PRIMARY,
-                "settings-tab-hotkey-dropdown",
-                cx.listener(|view, _event, _window, cx| {
-                    view.hotkey_open = !view.hotkey_open;
-                    view.mic_open = false;
-                    view.model_open = false;
-                    cx.notify();
-                }),
-            ));
-
-        if self.hotkey_open {
-            let mut options = controls::dropdown_option_list();
-            for (ix, preset) in HotkeySetting::ALL.into_iter().enumerate() {
-                options = options.child(controls::dropdown_option(
-                    preset.label(),
-                    theme::TEXT_PRIMARY,
-                    ("settings-tab-hotkey-opt", ix),
-                    cx.listener(move |view, _event, _window, cx| {
-                        view.select_hotkey(preset, cx);
-                    }),
-                ));
-            }
-            column = column.child(options);
-        }
-
-        if matches!(hotkey_state, HotkeyState::Failed(_)) {
-            column = column.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(model_status_line(
-                        format!(
-                            "Hotkey inactive — Vuho can't listen for {}. Re-grant \
-                             Accessibility, then relaunch.",
-                            hotkey_label(hotkey_state)
-                        ),
-                        theme::ERROR_RED,
-                    ))
-                    .child(controls::action_button(
-                        "Relaunch Vuho",
-                        "settings-tab-hotkey-relaunch",
-                        theme::OK_GREEN,
-                        cx.listener(|_view, _event, _window, _cx| readiness::relaunch()),
-                    )),
-            );
-        }
-
-        column
-    }
 }
 
 impl Render for SettingsTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (
-            models,
-            engine,
-            recording,
-            hotkey_state,
-            permissions_missing,
-            launch_blocked,
-            settings_load_warning,
-            show_speech_model,
-        ) = {
+        let (models, engine, recording, settings_load_warning, show_speech_model) = {
             let status = self.status.read(cx);
             (
                 status.models.clone(),
                 status.engine.clone(),
                 status.recording,
-                status.hotkey,
-                status.permissions_missing.clone(),
-                status.launch_blocked,
                 status.settings_load_warning.clone(),
                 shows_speech_model_section(status),
             )
@@ -577,17 +453,7 @@ impl Render for SettingsTab {
                 column.child(self.render_speech_model_section(&models, &engine, recording, cx));
         }
 
-        column = column.child(render_permissions_section(
-            &permissions_missing,
-            launch_blocked,
-            hotkey_state,
-            cx,
-        ));
-
-        column = column.child(self.render_mic_row(settings.microphone.as_deref(), cx));
-        column = column.child(self.render_hotkey_row(hotkey_state, cx));
-
-        column
+        self.append_os_rows(column, settings.microphone.as_deref(), cx)
     }
 }
 
@@ -765,45 +631,6 @@ fn delete_of(id: String) -> ProvisionCommand {
     ProvisionCommand::Delete(id)
 }
 
-/// The label to show for a hotkey state — the preset it carries either way,
-/// whether currently active or failed to bind (both need a label to render).
-#[must_use]
-fn hotkey_label(state: HotkeyState) -> &'static str {
-    match state {
-        HotkeyState::Active(preset) | HotkeyState::Failed(preset) => preset.label(),
-    }
-}
-
-/// One permission row's rendered shape, derived purely from its live
-/// [`Access`] plus two booleans the caller already knows: whether this row
-/// is Accessibility (the one permission with a relaunch-after-grant wrinkle)
-/// and whether the configured hotkey currently fails to bind. Free-standing
-/// and pure so it's unit-testable without GPUI or real TCC state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RowKind {
-    /// Granted, nothing else to say.
-    Granted,
-    /// Accessibility specifically: granted, but the hotkey still failed to
-    /// bind (a grant made *after* the failed `start()` needs a relaunch to
-    /// take effect for a `CGEventTap`, not just a re-select in this UI).
-    GrantedNeedsRelaunch,
-    /// Never asked — the native one-click prompt will work.
-    Promptable,
-    /// Already answered no (or MDM-restricted) — only System Settings can
-    /// change it now.
-    Denied,
-}
-
-#[must_use]
-fn permission_row_kind(access: Access, is_accessibility: bool, hotkey_failed: bool) -> RowKind {
-    match access {
-        Access::Granted if is_accessibility && hotkey_failed => RowKind::GrantedNeedsRelaunch,
-        Access::Granted => RowKind::Granted,
-        Access::Promptable => RowKind::Promptable,
-        Access::Denied => RowKind::Denied,
-    }
-}
-
 /// How the microphone dropdown should render the persisted device choice —
 /// pure so the "is the persisted device still connected" decision is
 /// unit-testable without `cpal`/real hardware.
@@ -924,252 +751,11 @@ fn model_status_line(text: impl Into<SharedString>, color: Hsla) -> impl IntoEle
         .child(text.into())
 }
 
-/// The Permissions section: a compact "all granted" row, or one row per
-/// [`Permission::ALL`] plus (independently) the launch-blocked relaunch card
-/// — see this module's doc comment on why those two conditions don't
-/// exclude each other.
-///
-/// `permissions_missing` carries each non-granted permission's live
-/// [`Access`] (F6) — every row below renders purely from it (falling back to
-/// [`Access::Granted`] for a permission not present in the list), never a
-/// fresh [`Permission::access`] call at render time, which used to race
-/// `panel::start_permissions_poll`'s own 500 ms tick (the collapsed header
-/// could disagree with a row for up to that long).
-fn render_permissions_section(
-    permissions_missing: &[(Permission, Access)],
-    launch_blocked: bool,
-    hotkey: HotkeyState,
-    cx: &mut Context<SettingsTab>,
-) -> impl IntoElement {
-    let mut card = theme::section_card()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(theme::section_label("Permissions"));
-
-    if permissions_missing.is_empty() && !launch_blocked {
-        card = card.child(render_all_granted_row());
-    } else {
-        let hotkey_failed = matches!(hotkey, HotkeyState::Failed(_));
-        for permission in Permission::ALL {
-            let access = permission_access(permissions_missing, permission);
-            card = card.child(render_permission_row(permission, access, hotkey_failed, cx));
-        }
-    }
-
-    if launch_blocked && permissions_missing.is_empty() {
-        card = card.child(render_relaunch_gate_row(cx));
-    }
-
-    card
-}
-
-/// `permission`'s [`Access`] as carried by `permissions_missing` (F6), or
-/// [`Access::Granted`] when it's absent from that list — every permission
-/// not currently missing is, definitionally, granted.
-#[must_use]
-fn permission_access(
-    permissions_missing: &[(Permission, Access)],
-    permission: Permission,
-) -> Access {
-    permissions_missing
-        .iter()
-        .find_map(|&(p, access)| (p == permission).then_some(access))
-        .unwrap_or(Access::Granted)
-}
-
-/// The compact "everything's fine" permissions row: a green check + one line
-/// of text, no buttons.
-fn render_all_granted_row() -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().text_color(theme::OK_GREEN).child("✓"))
-        .child(model_status_line(
-            "All permissions granted",
-            theme::TEXT_SECONDARY,
-        ))
-}
-
-/// One permission row: label, description, an Accessibility-only relaunch
-/// note, and an action driven by [`permission_row_kind`]. `access` is the
-/// caller's already-derived [`Access`] (F6) — this function never calls
-/// [`Permission::access`] itself.
-fn render_permission_row(
-    permission: Permission,
-    access: Access,
-    hotkey_failed: bool,
-    cx: &mut Context<SettingsTab>,
-) -> impl IntoElement {
-    let is_accessibility = matches!(permission, Permission::Accessibility);
-    let kind = permission_row_kind(access, is_accessibility, hotkey_failed);
-
-    let row = render_permission_row_header(permission, access, is_accessibility);
-    append_permission_action(row, permission, kind, cx)
-}
-
-/// One permission row's header: label, description, and — for
-/// Accessibility specifically, while not yet granted — the relaunch-after-
-/// granting note. Split out of [`render_permission_row`] to keep it under
-/// the 40-line render-helper limit (CONSTITUTION rule 28).
-fn render_permission_row_header(
-    permission: Permission,
-    access: Access,
-    is_accessibility: bool,
-) -> Div {
-    let mut row = div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(
-            div()
-                .text_size(px(theme::TEXT_MD))
-                .text_color(theme::TEXT_PRIMARY)
-                .child(permission.label()),
-        )
-        .child(model_status_line(
-            permission.description(),
-            theme::TEXT_TERTIARY,
-        ));
-
-    if is_accessibility && access != Access::Granted {
-        row = row.child(model_status_line(
-            "Vuho must be relaunched after granting.",
-            theme::TEXT_TERTIARY,
-        ));
-    }
-    row
-}
-
-/// Append the [`RowKind`]-driven action (✓ Granted / relaunch button /
-/// Allow button / Open System Settings button) to a permission row's
-/// header. Split out of [`render_permission_row`] (CONSTITUTION rule 28).
-fn append_permission_action(
-    row: Div,
-    permission: Permission,
-    kind: RowKind,
-    cx: &mut Context<SettingsTab>,
-) -> Div {
-    match kind {
-        RowKind::Granted => row.child(model_status_line("✓ Granted", theme::OK_GREEN)),
-        RowKind::GrantedNeedsRelaunch => row
-            .child(model_status_line(
-                "Granted — relaunch required",
-                theme::WARN_AMBER,
-            ))
-            .child(controls::action_button(
-                "Relaunch Vuho",
-                ("settings-tab-permission-relaunch", permission as usize),
-                theme::OK_GREEN,
-                cx.listener(|_view, _event, _window, _cx| readiness::relaunch()),
-            )),
-        RowKind::Promptable => row.child(controls::action_button(
-            format!("Allow {}", permission.label()),
-            ("settings-tab-permission-allow", permission as usize),
-            theme::ACCENT,
-            cx.listener(move |_view, _event, _window, _cx| permission.request()),
-        )),
-        RowKind::Denied => row
-            .child(model_status_line("Access denied", theme::ERROR_RED))
-            .child(controls::action_button(
-                "Open System Settings",
-                ("settings-tab-permission-settings", permission as usize),
-                theme::ACCENT,
-                cx.listener(move |_view, _event, _window, _cx| {
-                    permissions::open_url(permission.settings_url());
-                }),
-            )),
-    }
-}
-
-/// The launch-blocked relaunch card: shown whenever every permission is
-/// granted but the process itself still needs a relaunch (a TCC grant is a
-/// process-identity fact) — never auto-hidden by anything else in this
-/// section.
-fn render_relaunch_gate_row(cx: &mut Context<SettingsTab>) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded(px(theme::RADIUS_CARD))
-        .bg(theme::FILL_SELECTED)
-        .child(model_status_line(
-            "All permissions granted — relaunch Vuho to finish setup.",
-            theme::TEXT_PRIMARY,
-        ))
-        .child(controls::action_button(
-            "Relaunch Vuho",
-            "settings-tab-relaunch-gate",
-            theme::OK_GREEN,
-            cx.listener(|_view, _event, _window, _cx| readiness::relaunch()),
-        ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // ── permission_row_kind ──────────────────────────────────────────────
-
-    #[test]
-    fn granted_non_accessibility_is_granted() {
-        assert_eq!(
-            permission_row_kind(Access::Granted, false, true),
-            RowKind::Granted
-        );
-    }
-
-    #[test]
-    fn granted_accessibility_with_working_hotkey_is_granted() {
-        assert_eq!(
-            permission_row_kind(Access::Granted, true, false),
-            RowKind::Granted
-        );
-    }
-
-    #[test]
-    fn granted_accessibility_with_failed_hotkey_needs_relaunch() {
-        assert_eq!(
-            permission_row_kind(Access::Granted, true, true),
-            RowKind::GrantedNeedsRelaunch
-        );
-    }
-
-    #[test]
-    fn hotkey_failed_only_matters_for_accessibility() {
-        // A non-Accessibility permission never surfaces the relaunch state,
-        // even if the hotkey happens to be failed for an unrelated reason.
-        assert_eq!(
-            permission_row_kind(Access::Granted, false, true),
-            RowKind::Granted
-        );
-    }
-
-    #[test]
-    fn promptable_is_promptable_regardless_of_accessibility_or_hotkey() {
-        for is_accessibility in [false, true] {
-            for hotkey_failed in [false, true] {
-                assert_eq!(
-                    permission_row_kind(Access::Promptable, is_accessibility, hotkey_failed),
-                    RowKind::Promptable
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn denied_is_denied_regardless_of_accessibility_or_hotkey() {
-        for is_accessibility in [false, true] {
-            for hotkey_failed in [false, true] {
-                assert_eq!(
-                    permission_row_kind(Access::Denied, is_accessibility, hotkey_failed),
-                    RowKind::Denied
-                );
-            }
-        }
-    }
+    use crate::app_status::HotkeyState;
+    use crate::platform::Trigger;
 
     // ── mic_display ──────────────────────────────────────────────────────
 
@@ -1403,7 +989,7 @@ mod tests {
             models,
             engine: EngineState::Loading,
             recording: false,
-            hotkey: HotkeyState::Active(HotkeySetting::CapsLock),
+            hotkey: HotkeyState::Active(Trigger::default()),
             permissions_missing: Vec::new(),
             launch_blocked: false,
             settings_load_warning: None,
@@ -1469,19 +1055,5 @@ mod tests {
                 "{id} claims a language the OS layer cannot report"
             );
         }
-    }
-
-    // ── hotkey_label ─────────────────────────────────────────────────────
-
-    #[test]
-    fn hotkey_label_reads_the_carried_preset_either_way() {
-        assert_eq!(
-            hotkey_label(HotkeyState::Active(HotkeySetting::CapsLock)),
-            HotkeySetting::CapsLock.label()
-        );
-        assert_eq!(
-            hotkey_label(HotkeyState::Failed(HotkeySetting::OptionSpace)),
-            HotkeySetting::OptionSpace.label()
-        );
     }
 }

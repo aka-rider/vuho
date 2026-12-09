@@ -4,7 +4,7 @@
 //! hide/stale-detection logic they depend on. Retargeted from
 //! `WindowHandle<OverlayModel>` to `WindowHandle<PanelRoot>` in WP6
 //! (ARCHITECTURE.md ADR-021): events forward into `panel.overlay`, and what
-//! used to be direct `window_config::order_front`/`order_out` calls are now
+//! used to be direct `NSWindow` `order_front`/`order_out` calls are now
 //! `panel::on_session_started`/`panel::hide_after_session` — the
 //! auto-shown-aware transitions that never close a panel the user opened
 //! deliberately.
@@ -12,10 +12,10 @@
 use std::time::Instant;
 
 use gpui::{App, WindowHandle};
-use vuho_domain::{DictationEvent, ErrorKind, InjectionOutcome};
+use vuho_domain::{DictationEvent, InjectionOutcome};
 
 use crate::panel::{self, PanelRoot};
-use crate::{overlay, permissions};
+use crate::{overlay, platform};
 
 /// A handle to the production `StatusModel` entity — `()` under
 /// `--features demo`, which has no `StatusModel` at all (no menu bar, no
@@ -176,7 +176,8 @@ fn track_session(event: &DictationEvent, session_active: &mut bool) -> bool {
 }
 
 /// Apply one drained batch to the panel's overlay entity: forward non-stale
-/// events to the model, prompt for mic access on a mic-permission error,
+/// events to the model, raise the OS's alert for an error that has one
+/// (macOS: the mic-permission prompt),
 /// (re)schedule the hide timer, and re-show a dismissed panel when a
 /// `SessionCompleted`'s outcome still needs attention
 /// (`maybe_show_for_outcome`, G4) — then, once every event in the batch
@@ -249,9 +250,7 @@ pub(crate) fn apply_events(
                 } else {
                     None
                 };
-                if matches!(kind, ErrorKind::MicPermissionDenied) {
-                    permissions::show_microphone_denied();
-                }
+                platform::alert_for_error(kind);
             }
             DictationEvent::PartialTranscript { .. } | DictationEvent::Activity { .. } => {}
         }
@@ -336,8 +335,9 @@ pub(crate) fn spawn_event_drain(
     .detach();
 }
 
-/// Drain `UiCommand`s from the status-bar menu's objc2 delegate (which has
-/// no GPUI handle of its own) into panel transitions.
+/// Drain `UiCommand`s from the tray (the macOS status-bar menu's objc2
+/// delegate, the Linux `StatusNotifierItem` thread — neither has a GPUI handle
+/// of its own) and the provisioning thread into panel transitions.
 ///
 /// Mirrors [`spawn_event_drain`]'s poll-and-detach shape.
 #[cfg(not(feature = "demo"))]
