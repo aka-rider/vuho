@@ -216,7 +216,7 @@ confirm end → cleanup → inject. No push-to-talk/hold mode. Two states (idle 
   with the LED lit — inverted the tap-to-toggle mapping for the rest of the run: CapsLock-off started
   dictation and CapsLock-on stopped it). The LED is the source of truth: rising edge (latch now set) →
   `DictationCommand::Start`, falling edge (now clear) → `DictationCommand::Stop`
-  (`caps_lock_command` in `vuho-os-integration/src/hotkey.rs`). The pipeline's `dispatch` already
+  (`caps_lock_command` in `vuho-os-integration/src/macos/hotkey.rs`). The pipeline's `dispatch` already
   no-ops `(Start, Recording)` and `(Stop, Idle)`, so any desync self-heals at the next tap instead of
   persisting — sending an undifferentiated `Toggle` (whose start-vs-stop meaning depends on which edge
   produced it, invisible to the pipeline) is exactly what made a single dropped command permanent.

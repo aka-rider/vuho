@@ -29,7 +29,7 @@
   never fire in practice. The panel stays closable via its tab-strip "✕" button and the tray-icon
   toggle, so this is not a dead end, just a missing convenience. Possible follow-up: a global
   `CGEventTap`-based `Esc` (parallel to the existing hotkey tap in
-  `vuho-os-integration/src/hotkey.rs`) that calls `panel::hide` directly instead of relying on
+  `vuho-os-integration/src/macos/hotkey.rs`) that calls `panel::hide` directly instead of relying on
   gpui's key-window-scoped action dispatch. Not built — out of scope for that revision.
 - `scripts/fetch-model.sh`'s `hf_list_files_recursive` swallows the `curl` error (`|| true`), so a
   failed HF tree listing reports only "failed to list <dir> via the HF tree API" and hides the
@@ -47,9 +47,8 @@
   repairing the voz backend; left alone to keep that change scoped.
 - **Linux UI and desktop integration (ADR-024, all deferred):**
   - Linux UI: a `gpui` from Zed's git tree with a wlr layer-shell overlay (crates.io `gpui 0.2.2` has none); `vuho-ui` is macOS-only until then.
-  - `vuho --toggle`: a CLI that triggers the running instance, bound to a key in Sway (Wayland has no global-hotkey tap).
-  - Paste on Linux: `wl-clipboard-rs` plus a `zwp_virtual_keyboard_v1` chord chosen by the focused window's `app_id` (Ctrl+Shift+V in terminals, Ctrl+V elsewhere).
-  - Keyboard-layout (language) detection on Linux through Sway IPC.
+  - `vuho --toggle`: the socket, single-instance lock and client exist in `vuho-os-integration` (`ToggleInstance`/`ToggleServer`/`send_toggle`); the `vuho` binary does not parse `--toggle` or start the server yet.
+  - Paste and keyboard-layout detection exist in `vuho-os-integration` (`inject_text` via wl-clipboard-rs + `wtype`; `install_language_watcher` via Sway IPC + `evdev.xml`) but nothing on Linux calls them until `vuho-ui` builds there, and neither has run against a real Sway session yet.
   - `ksni` tray icon for Linux.
   - Canary and voz on Linux (their assets are CoreML-only).
   - GNOME support (Sway/Wayland is the first target).
