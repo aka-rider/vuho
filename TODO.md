@@ -58,7 +58,7 @@
 - `vuho-ui` is pinned to `gpui-pre =0.3.16`, an unofficial snapshot of Zed main published by a third party. Move to the official `gpui` once a crates.io release has `WindowKind::LayerShell`; until then each snapshot bump may break the API (0.2.2 → 0.3.16 made `open_window` async and `AsyncApp::update` infallible).
 - ONNX int8 jfk×3 loses punctuation on the third repetition and capitalizes one seam as "Ask" (a window-tail artifact of the int8 decode); content is correct. Not investigated whether it is the model or the seam merge.
 - **Linux packaging follow-ups** (`packaging/rpm/vuho.spec`):
-  - COPR: its builds are offline, so the spec would need `cargo vendor` (vendored sources in `Source1`) and Fedora's `onnxruntime-devel` 1.22.2 linked through `ORT_LIB_LOCATION` instead of `ort`'s `download-binaries`. Today's `%build` needs network.
+  - COPR: the plan is in "Publishing through COPR" below.
   - aarch64 RPMs: the spec is `ExclusiveArch: x86_64`; nothing built or ran on aarch64 Fedora, and the repo layout and `release-vuho.yml` only know `fedora/44/x86_64`.
   - `License:` is the workspace's `MIT` only; the binary statically links Rust dependencies under other licences. Aggregate them (e.g. with `cargo about`) into the tag and a shipped notices file.
   - Pre-release tags (`v1.2.0-rc.1`) skip the RPM job: RPM's `Version` needs `~` instead of `-`, which would also change the asset name `release-vuho.yml` downloads.
@@ -70,6 +70,61 @@
   same audio through a virtual PipeWire source, were exact. Reproduce by playing jfk.wav into a
   `module-remap-source` while `vuho` runs with `PIPEWIRE_NODE` set to it, a few seconds after
   `vuho --toggle`; the leading silence length seems to matter.
+- **Publishing through COPR** (the goal: "Vuho has .rpm COPR, is installed and running on vekrona").
+  Not started. The state and the gotchas of the whole Linux release are in `HANDOVER.md`.
+  - **What COPR gives:** Fedora's build service builds the RPM from a source RPM (SRPM), signs it with a key
+    COPR keeps per project, and serves a dnf repository. Users then run `dnf copr enable aka-rider/vuho`.
+    Nobody manages a signing key, so the self-hosted `aka-rider/rpm` repository (`packaging/rpm-repo/`, never
+    created) becomes unnecessary. Pick one channel: if COPR, delete `packaging/rpm-repo/` and the
+    `aka-rider/rpm` dispatch in `release.yml`.
+  - **Facts, checked against the COPR docs and live files on 2026-12-10:**
+    - Account: any Fedora Account System (FAS) account can create projects; no approval step.
+    - API token: the copr-cli config file `~/.config/copr` (an INI file with login, username, token and
+      `copr_url`), from https://copr.fedorainfracloud.org/api/. **It expires 180 days after it is created.**
+    - Network: `copr-cli create|modify|build --enable-net on` allows network during the build. The default
+      is not documented, so always pass it explicitly. Our `%build` needs it, because cargo fetches crates
+      and `ort` downloads ONNX Runtime. So `cargo vendor` and `onnxruntime-devel` are **not** needed for COPR.
+      They are needed only for official Fedora packaging (Koji is always offline).
+    - Chroots: `fedora-44-x86_64` exists. Add `fedora-44-aarch64` once the aarch64 item above is done.
+    - Repository: the baseurl is
+      `https://download.copr.fedorainfracloud.org/results/aka-rider/vuho/fedora-$releasever-$basearch/`. The
+      public key is at `https://download.copr.fedorainfracloud.org/results/aka-rider/vuho/pubkey.gpg`.
+      COPR's repo files set `gpgcheck=1` and `repo_gpgcheck=0`, because COPR signs the RPMs but not
+      `repomd.xml`.
+    - Timeout: 5 h by default, set per build with `copr-cli build --timeout <seconds>` (30 h for normal
+      users).
+  - **Unverified:**
+    - Builder RAM and CPU. Old figures say 2 vCPU with 5 GB or 16 GB. Our build needs about 8 GB with 6
+      cargo jobs, so the first COPR build may be OOM-killed. If it is, lower `CARGO_BUILD_JOBS` in `%build`.
+      The other option is the high-performance builders, requested through an issue on Copr's GitHub repo.
+    - When COPR creates the project key (at project creation or at the first build), and whether it
+      expires.
+  - **Gotcha: the SRPM must carry its version.** The spec refuses to build without
+    `--define "vuho_version X.Y.Z"`, and COPR rebuilds the SRPM without our `--define`. Before `rpmbuild -bs`,
+    write a copy of the spec that starts with `%global vuho_version X.Y.Z` and pack that copy. Then confirm that
+    `rpmbuild --rebuild vuho-X.Y.Z-1.src.rpm` succeeds with no `--define`.
+  - **Steps:**
+    1. Maintainer: log in to COPR with the FAS account, then save the API config as the vuho secret
+       `COPR_CONFIG` (`gh secret set COPR_CONFIG --repo aka-rider/vuho < ~/.config/copr`).
+    2. Maintainer: create the project:
+       `copr-cli create vuho --chroot fedora-44-x86_64 --enable-net on --description "…"`.
+    3. `scripts/build-rpm.sh`: also produce `dist/vuho-X.Y.Z-1.fc44.src.rpm` from the stamped spec (the
+       gotcha above). Test the rebuild in the ops VM; never two heavy builds at once.
+    4. `release.yml`'s `linux-rpm` job: run `copr-cli build --enable-net on --timeout 36000 aka-rider/vuho
+       dist/vuho-*.src.rpm`, with `COPR_CONFIG` written to `~/.config/copr`. If the secret is absent, or the
+       token has expired, print the manual command in the job summary, as the Homebrew step does. Remove the
+       `aka-rider/rpm` dispatch.
+    5. Build `v1.1.0` once by hand (`copr-cli build` with the SRPM) before the tag, so the first CI run is not
+       also the first COPR run.
+    6. vekrona (branch `vuho`, worktree `/home/xiii/wrk/vekrona-vuho`): point `etc/yum.repos.d/vuho.repo` at
+       the COPR baseurl, with `gpgcheck=1` and `repo_gpgcheck=0`. Replace the key placeholder with COPR's
+       `pubkey.gpg`, and the `[vuho]` fingerprint placeholder in `lib/common.sh` with its fingerprint
+       (`gpg --show-keys --with-colons pubkey.gpg`). Verify in `vekrona-dev`; the maintainer then runs
+       `./install.sh`.
+    7. Done when, on vekrona: `rpm -q vuho` shows the tag's version, `rpm -qi vuho` names COPR's key,
+       `vuho.service` is active, and Hyper+d dictates.
+  - **Upkeep:** the 180-day `COPR_CONFIG` token is the expected failure mode, as `HOMEBREW_TAP_TOKEN` is
+    for the cask. If a release has no COPR build, check that secret first.
 - gpui-pre on Linux logs `failed to load font ".SystemUIFont"` at every new text style (gpui's
   default family has no Linux alias); text falls back to a system font and renders fine. Fix
   upstream or set an explicit Linux font family on the panel root.

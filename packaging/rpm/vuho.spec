@@ -63,9 +63,10 @@ the Settings tab and nothing leaves the machine afterwards.
 %autosetup -n %{name}-%{version}
 
 %build
-# Network is needed: `ort`'s download-binaries fetches ONNX Runtime here. A COPR
-# (offline) build would need `cargo vendor` plus Fedora's onnxruntime-devel
-# through ORT_LIB_LOCATION; see TODO.md.
+# Network is needed: cargo fetches crates and `ort`'s download-binaries fetches
+# ONNX Runtime. COPR allows that with --enable-net on. An offline build
+# (Koji) would need `cargo vendor` plus Fedora's onnxruntime-devel through
+# ORT_LIB_LOCATION; see TODO.md.
 cargo build --release --locked -p vuho-ui --target-dir %{vuho_target_dir}
 
 %install
